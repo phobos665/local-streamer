@@ -140,6 +140,12 @@ fn audio_set_delay(engine: State<'_, audio::AudioEngine>, ms: u32) {
     engine.set_delay(ms);
 }
 
+/// "stereo", "left", "right" or "mono": how the game input's channels reach both ears.
+#[tauri::command]
+fn audio_set_channels(engine: State<'_, audio::AudioEngine>, mode: String) {
+    engine.set_game_channels(audio::ChannelMode::parse(&mode));
+}
+
 #[tauri::command]
 fn audio_stats(engine: State<'_, audio::AudioEngine>) -> audio::StatsSnapshot {
     engine.stats()
@@ -200,6 +206,7 @@ fn main() {
             audio_configure,
             audio_set_volume,
             audio_set_delay,
+            audio_set_channels,
             audio_stats,
             audio_clock,
             audio_sync_probe,

@@ -26,7 +26,7 @@
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, Sample, SampleFormat, SizedSample, StreamConfig};
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -115,6 +115,7 @@ pub struct Shared {
     game: Level,
     music: Level,
     delay_ms: AtomicU32, // game only (A/V sync)
+    game_mode: AtomicU8, // game only: ChannelMode as u8
     epoch: Instant,
     game_stats: SourceStats,
     music_stats: SourceStats,
@@ -128,6 +129,7 @@ impl Shared {
             game: Level::new(0.8),
             music: Level::new(0.5),
             delay_ms: AtomicU32::new(0),
+            game_mode: AtomicU8::new(ChannelMode::Stereo as u8),
             epoch: Instant::now(),
             game_stats: SourceStats::default(),
             music_stats: SourceStats::default(),
@@ -171,6 +173,48 @@ pub struct StatsSnapshot {
     buffer_ms: f32,
     latency_ms: f32,
     clipped: u32,
+}
+
+/// How the game source's two channels reach the output. A mono source fed into
+/// one side of a scaler or capture card (e.g. a single RCA lead into a RetroTINK)
+/// arrives in one ear only; `Left` / `Right` send that side to both ears.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum ChannelMode {
+    Stereo = 0,
+    Left = 1,
+    Right = 2,
+    Mono = 3,
+}
+
+impl ChannelMode {
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "left" => Self::Left,
+            "right" => Self::Right,
+            "mono" => Self::Mono,
+            _ => Self::Stereo,
+        }
+    }
+    fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Left,
+            2 => Self::Right,
+            3 => Self::Mono,
+            _ => Self::Stereo,
+        }
+    }
+    fn apply(self, l: f32, r: f32) -> (f32, f32) {
+        match self {
+            Self::Stereo => (l, r),
+            Self::Left => (l, l),
+            Self::Right => (r, r),
+            Self::Mono => {
+                let m = (l + r) * 0.5;
+                (m, m)
+            }
+        }
+    }
 }
 
 /// When the current output buffer will be heard, for timestamping beeps.
@@ -280,6 +324,10 @@ impl Reader {
         stats.fill.store(avail as u32, Ordering::Relaxed);
 
         let probe = self.channel == Channel::Game && shared.probe.on.load(Ordering::Relaxed);
+        let mode = match self.channel {
+            Channel::Game => ChannelMode::from_u8(shared.game_mode.load(Ordering::Relaxed)),
+            Channel::Music => ChannelMode::Stereo,
+        };
         let mut peak = 0.0f32;
         let mut ran_dry = false;
         for (i, out) in mix.iter_mut().enumerate() {
@@ -298,6 +346,7 @@ impl Reader {
             let t = self.frac as f32;
             let l = self.prev[0] + (self.next[0] - self.prev[0]) * t;
             let r = self.prev[1] + (self.next[1] - self.prev[1]) * t;
+            let (l, r) = mode.apply(l, r);
             self.frac += self.step;
             self.gain += (target_gain - self.gain) * 0.002; // ~10ms smoothing, avoids clicks
             out[0] += l * self.gain;
@@ -404,6 +453,10 @@ impl AudioEngine {
 
     pub fn set_delay(&self, ms: u32) {
         self.shared.delay_ms.store(ms.min(1000), Ordering::Relaxed);
+    }
+
+    pub fn set_game_channels(&self, mode: ChannelMode) {
+        self.shared.game_mode.store(mode as u8, Ordering::Relaxed);
     }
 
     /// Numbers for the stats overlay. Peaks and the clip count cover the time
@@ -729,6 +782,19 @@ mod engine_tests {
             gain: 1.0,
             last_target: 0,
             onset: OnsetDetector::new(),
+        }
+    }
+
+    #[test]
+    fn channel_modes() {
+        assert_eq!(ChannelMode::Stereo.apply(0.4, 0.0), (0.4, 0.0));
+        assert_eq!(ChannelMode::Left.apply(0.4, 0.0), (0.4, 0.4));
+        assert_eq!(ChannelMode::Right.apply(0.0, 0.4), (0.4, 0.4));
+        let (l, r) = ChannelMode::Mono.apply(0.5, 0.0);
+        assert_eq!((l, r), (0.25, 0.25));
+        for m in ["stereo", "left", "right", "mono", "junk"] {
+            let mode = ChannelMode::parse(m);
+            assert_eq!(ChannelMode::from_u8(mode as u8), mode);
         }
     }
 

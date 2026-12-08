@@ -9,7 +9,7 @@ plays its audio from its own process, so a console game can be screen-shared to 
 | Path | What |
 | --- | --- |
 | `tauri/` | **Main app.** Tauri 2 + Rust back end, plain HTML/CSS/JS front end (no bundler, no framework). |
-| `tauri/src/` | Front end. `main.js` (all UI logic and settings), `fsr.js` (WebGL renderer: crop, aspect, nearest / integer scaling, AMD FSR 1), `analyse.js` (frame analysis: borders, line multiplier, flash detection; no DOM), `index.html`, `style.css`. |
+| `tauri/src/` | Front end. `main.js` (all UI logic and settings), `fsr.js` (WebGL renderer: HDR10 → SDR tone mapping, crop, aspect, nearest / integer scaling, AMD FSR 1), `analyse.js` (frame analysis: borders, line multiplier, flash detection; no DOM), `index.html`, `style.css`. |
 | `tauri/src-tauri/src/main.rs` | Tauri commands, global hotkeys, Windows-only WebView2 permission handler. |
 | `tauri/src-tauri/src/audio.rs` | cpal audio engine: game input + optional music loopback, mixed and played to an output device. |
 | `tauri/src-tauri/src/discord.rs` | Optional Discord Rich Presence over local IPC. |
@@ -46,7 +46,9 @@ There is no JS test suite or linter config. Keep the front end dependency-free.
 ## How it fits together
 
 - **Video**: `getUserMedia` in the webview -> `<video>`, or the WebGL canvas (`fsr.js`) whenever
-  crop, aspect, sharp / integer scaling or FSR is on. `layout()` in `main.js` decides the crop and
+  HDR tone mapping, crop, aspect, sharp / integer scaling or FSR is on. HDR10 → SDR is a pass in
+  front of the filters; it assumes the browser decoded the PQ signal as SDR (UVC captures carry no
+  HDR flag) and corrects the YCbCr matrix using what `probeColour` reads off a `VideoFrame`. `layout()` in `main.js` decides the crop and
   output rectangle in device pixels; integer scaling uses whole screen pixels per *source* line
   (capture lines / `lineMultiplier`). The page calls the
   `media_ready` command before `getUserMedia`. On Windows that installs a WebView2

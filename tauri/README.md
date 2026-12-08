@@ -38,6 +38,15 @@ bare binary gets no video and silent audio. The app detects this and says so.
   and FSR 1 go through the WebGL renderer in `src/fsr.js` instead, drawing to a canvas.
   `main.js` gives it a layout function (which part of the frame, and where on the canvas, in
   device pixels) and a filter (`linear`, `nearest` or `fsr`).
+- HDR10 → SDR (`setColour`) is a pass in front of the filters. The browser usually doesn't know
+  a UVC capture is HDR, so it decodes the PQ / BT.2020 signal as BT.709 SDR (washed out). The
+  pass uploads the frame as RGBA16F with `UNPACK_COLORSPACE_CONVERSION_WEBGL = NONE`, re-decodes
+  the YCbCr with BT.2020's matrix (one 3x3 that undoes the browser's matrix), applies the PQ
+  EOTF, converts BT.2020 → BT.709 primaries, tone maps max(R,G,B) (linear to a knee, then
+  Reinhard to the peak) and sRGB-encodes into an RGBA8 texture that the filters read.
+  `main.js` reads one frame through `MediaStreamTrackProcessor` (`probeColour`) to learn the
+  pixel format and the colour space the browser assigns; it shows in the video status and stats
+  overlay and picks the matrix to undo.
 - `src/analyse.js` works on luma arrays with no DOM: `findPicture` finds the black borders and a
   line multiplier (rows repeated in blocks of *f*, so all row-to-row change sits on every *f*-th
   row; the largest *f* that fits wins), and `flashFraction` drives the A/V sync helper.
@@ -58,6 +67,8 @@ bare binary gets no video and silent audio. The app detects this and says so.
   The buffer is held at 15 ms plus the audio delay setting. If clock drift lets the buffer grow,
   it skips ahead; if it runs dry, it refills with silence. When the delay setting changes, the
   buffer moves to the new level at once: it trims, or refills with silence.
+  The *Channels* setting (`audio_set_channels`) can copy the game input's left or right side
+  to both ears, or mix them, for mono sources that arrive on one side only.
 - Music mix-in captures an output device: WASAPI loopback on Windows, a Core Audio process tap on
   macOS 14.6+. A virtual device with an input side, such as BlackHole, is read as an ordinary input.
 - On macOS the output stream uses the device's own sample rate and format, because cpal would

@@ -46,6 +46,29 @@
       <label>Source <select id="videoDevice"></select></label>
       <label>Resolution / frame rate <select id="videoMode"></select></label>
       <p id="videoStatus" class="hint"></p>
+      <label>Colour
+        <select id="hdr">
+          <option value="off">SDR (as captured)</option>
+          <option value="pq">HDR10 → SDR (tone mapped)</option>
+        </select>
+      </label>
+      <p class="hint">If the console outputs HDR, the picture looks washed out and grey.
+        Choose HDR10 → SDR to convert it. Discord shows SDR either way.</p>
+      <div id="hdrRow">
+        <div class="row">
+          <span>SDR white level</span>
+          <output id="hdrWhiteText">203 nits</output>
+        </div>
+        <input id="hdrWhite" type="range" min="80" max="500" step="1" value="203" aria-label="SDR white level">
+        <p class="hint">How bright HDR content needs to be to show as white. Lower it if the picture looks dark.</p>
+        <div class="row">
+          <span>Peak brightness</span>
+          <output id="hdrPeakText">1000 nits</output>
+        </div>
+        <input id="hdrPeak" type="range" min="400" max="4000" step="100" value="1000" aria-label="Peak brightness">
+        <p class="hint">Set this to the maximum brightness from the console's HDR calibration. Highlights up to it
+          roll off smoothly instead of clipping.</p>
+      </div>
       <label>Scaling
         <select id="scaling">
           <option value="off">Standard (smooth)</option>
@@ -117,6 +140,16 @@
         <button id="mute" class="toggle" aria-pressed="false">Mute</button>
       </div>
       <p class="hint">Over 100% boosts the signal.</p>
+      <label>Channels
+        <select id="channels">
+          <option value="stereo">Stereo</option>
+          <option value="left">Left to both ears</option>
+          <option value="right">Right to both ears</option>
+          <option value="mono">Mono (mix L + R)</option>
+        </select>
+      </label>
+      <p class="hint">Sound in one ear only? A mono console or a single RCA lead into a scaler
+        (e.g. RetroTINK) carries one side. Send that side to both ears.</p>
       <div class="row">
         <span>Audio delay</span>
         <output id="delayText">0 ms</output>

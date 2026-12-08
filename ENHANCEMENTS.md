@@ -165,6 +165,7 @@ Plan: ship A, grow it into B.
 
 | Idea | Notes | Effort |
 | --- | --- | --- |
+| **HDR10 → SDR tone mapping** | **Done.** *Colour* setting, a WebGL pass in front of the filters. Possible next step: real HDR output to an HDR monitor (WebGPU canvas with extended tone mapping), though Discord shares stay SDR. | S–M |
 | **RGB range fix** (limited ↔ full) | Common cause of washed-out or crushed blacks. A shader tweak. | S |
 | **Crop / overscan / aspect presets** | **Done.** 4:3 / 16:9 / stretch, crop, overscan, and *Detect* (black bars + line multiplier). The CRT filter can reuse `cropRect` and the line multiplier. | S–M |
 | **Integer / nearest-neighbour scaling** | **Done.** *Sharp pixels* and *Integer scale* (whole screen pixels per source line). | S |

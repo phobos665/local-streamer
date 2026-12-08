@@ -10,6 +10,10 @@
 //             (plain bilinear when the window is smaller), then RCAS robust
 //             contrast-adaptive sharpening at output resolution.
 //             Port of the algorithm in ffx_fsr1.h (MIT, AMD), written for texelFetch.
+// Optional colour pass first (setColour): HDR10 -> SDR tone mapping, for a source
+// that sends PQ / BT.2020 while the browser decodes it as ordinary BT.709 video
+// (the "washed out HDR" look). It writes an SDR copy of the frame that the
+// filters above then read in place of the raw upload.
 // Renders once per new video frame (requestVideoFrameCallback), so it adds no
 // queueing; the GPU cost at 1440p is a fraction of a millisecond.
 
@@ -172,6 +176,94 @@ void main() {
   o = vec4((lobe * (b + d + f + h) + e) / (4.0 * lobe + 1.0), 1.0);
 }`;
 
+// HDR10 -> SDR, full frame, texel for texel.
+//  1. u_fix re-decodes the YCbCr: the browser used the matrix it assumed
+//     (usually BT.709); HDR10 uses BT.2020. Both act on non-linear R'G'B', so
+//     "undo theirs, apply ours" is one 3x3 matrix.
+//  2. PQ (SMPTE ST 2084) -> absolute nits.
+//  3. BT.2020 -> BT.709 primaries in linear light; out-of-gamut parts clip to 0.
+//  4. Tone map on max(R,G,B), which keeps hue and saturation: linear up to a
+//     knee, then a Reinhard roll-off that reaches white exactly at u_peak.
+//  5. sRGB encode.
+// Matrices are written row by row and applied as (row vector * M).
+const COLOUR = `#version 300 es
+precision highp float;
+uniform sampler2D u_src;
+uniform mat3 u_fix;
+uniform float u_white; // nits shown as SDR white
+uniform float u_peak;  // nits shown as the brightest white, >= u_white
+out vec4 o;
+
+const mat3 BT2020_TO_709 = mat3(
+   1.660491, -0.587641, -0.072850,
+  -0.124550,  1.132900, -0.008349,
+  -0.018151, -0.100579,  1.118730);
+const float KNEE = 0.75;
+
+vec3 pqToNits(vec3 e) {
+  const float m1 = 0.1593017578125, m2 = 78.84375;
+  const float c1 = 0.8359375, c2 = 18.8515625, c3 = 18.6875;
+  vec3 p = pow(clamp(e, 0.0, 1.0), vec3(1.0 / m2));
+  return 10000.0 * pow(max(p - c1, 0.0) / (c2 - c3 * p), vec3(1.0 / m1));
+}
+
+// Extended Reinhard above the knee: slope 1 at the knee, exactly white at peak.
+float rolloff(float m, float peak) {
+  if (m <= KNEE) return m;
+  float s = 1.0 - KNEE;
+  float x = (m - KNEE) / s;
+  float X = max((peak - KNEE) / s, 1.0);
+  return KNEE + s * x * (1.0 + x / (X * X)) / (1.0 + x);
+}
+
+vec3 srgb(vec3 c) {
+  return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
+}
+
+void main() {
+  vec3 e = texelFetch(u_src, ivec2(gl_FragCoord.xy), 0).rgb * u_fix;
+  vec3 c = max(pqToNits(e) * BT2020_TO_709, 0.0) / u_white;
+  float m = max(c.r, max(c.g, c.b));
+  if (m > 0.0) c *= min(rolloff(m, u_peak / u_white), 1.0) / m;
+  o = vec4(srgb(clamp(c, 0.0, 1.0)), 1.0);
+}`;
+
+// Luma weights (Kr, Kb) of the YCbCr matrices a browser may report (VideoColorSpace.matrix).
+const LUMA = {
+  bt709: [0.2126, 0.0722],
+  bt470bg: [0.299, 0.114],
+  smpte170m: [0.299, 0.114],
+  "bt2020-ncl": [0.2627, 0.0593],
+};
+function rgbToYcc([kr, kb]) {
+  const kg = 1 - kr - kb;
+  return [
+    [kr, kg, kb],
+    [-kr / (2 * (1 - kb)), -kg / (2 * (1 - kb)), 0.5],
+    [0.5, -kg / (2 * (1 - kr)), -kb / (2 * (1 - kr))],
+  ];
+}
+function yccToRgb([kr, kb]) {
+  const kg = 1 - kr - kb;
+  return [
+    [1, 0, 2 * (1 - kr)],
+    [1, (-2 * kb * (1 - kb)) / kg, (-2 * kr * (1 - kr)) / kg],
+    [1, 2 * (1 - kb), 0],
+  ];
+}
+const matMul = (a, b) => a.map((row) => b[0].map((_, j) => row.reduce((s, v, k) => s + v * b[k][j], 0)));
+
+/**
+ * R'G'B' correction from the matrix the browser decoded with to BT.2020's, as a
+ * row-major Float32Array for uniformMatrix3fv. "rgb" (no YCbCr) and BT.2020 itself
+ * need no correction; anything unknown is taken as BT.709, Chromium's default.
+ */
+function matrixFix(decodedWith) {
+  if (decodedWith === "rgb" || decodedWith === "bt2020-ncl") return new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1]);
+  const m = matMul(yccToRgb(LUMA["bt2020-ncl"]), rgbToYcc(LUMA[decodedWith] ?? LUMA.bt709));
+  return new Float32Array(m.flat());
+}
+
 function compile(gl, vsSrc, fsSrc) {
   const prog = gl.createProgram();
   for (const [type, src] of [[gl.VERTEX_SHADER, vsSrc], [gl.FRAGMENT_SHADER, fsSrc]]) {
@@ -214,6 +306,8 @@ export class VideoRenderer {
     this.sharp = Math.pow(2, -0.4);
     this.frameHandle = 0;
     this.lastStatus = "";
+    this.colour = null; // { fix, white, peak } while HDR tone mapping is on
+    this.halfFloat = true; // upload at 16-bit float so 10-bit sources keep their precision
 
     const gl = canvas.getContext("webgl2", {
       alpha: false, antialias: false, depth: false, stencil: false,
@@ -226,6 +320,7 @@ export class VideoRenderer {
     this.simple = compile(gl, VERT, SIMPLE);
     this.easu = compile(gl, VERT, EASU);
     this.rcas = compile(gl, VERT, RCAS);
+    this.tone = compile(gl, VERT, COLOUR);
     gl.bindVertexArray(gl.createVertexArray());
 
     this.srcTex = this.#makeTex(gl.LINEAR);
@@ -233,6 +328,10 @@ export class VideoRenderer {
     this.fbo = gl.createFramebuffer();
     this.midW = 0;
     this.midH = 0;
+    this.sdrTex = this.#makeTex(gl.LINEAR); // tone-mapped frame, same size as the video
+    this.sdrFbo = gl.createFramebuffer();
+    this.sdrW = 0;
+    this.sdrH = 0;
 
     new ResizeObserver(() => this.#resize()).observe(canvas);
     this.#resize();
@@ -278,6 +377,21 @@ export class VideoRenderer {
     if (this.enabled) this.#draw();
   }
 
+  /**
+   * HDR10 -> SDR tone mapping, or null for none.
+   * white: nits shown as SDR white. peak: nits shown as the brightest white.
+   * decodedWith: the YCbCr matrix the browser reports for the frames
+   * (VideoColorSpace.matrix); unknown is taken as BT.709.
+   */
+  setColour(c) {
+    this.colour = c && {
+      fix: matrixFix(c.decodedWith),
+      white: Math.max(1, c.white),
+      peak: Math.max(c.white, c.peak),
+    };
+    if (this.enabled) this.#draw();
+  }
+
   /** Safe to call repeatedly, e.g. after the video source changes. */
   setEnabled(on) {
     this.enabled = on;
@@ -315,8 +429,8 @@ export class VideoRenderer {
     const oy = ch - Math.round(dest.y) - oh; // GL viewports count from the bottom
 
     // Upload the current video frame (GPU-to-GPU copy in Chromium).
-    gl.bindTexture(gl.TEXTURE_2D, this.srcTex);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
+    this.#upload();
+    const src = this.colour ? this.#toneMap(vw, vh) : this.srcTex;
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, cw, ch);
@@ -324,13 +438,13 @@ export class VideoRenderer {
     gl.clear(gl.COLOR_BUFFER_BIT);
 
     let status;
-    if (this.filter === "fsr") status = this.#drawFsr(vw, vh, crop, ow, oh, ox, oy);
+    if (this.filter === "fsr") status = this.#drawFsr(src, vw, vh, crop, ow, oh, ox, oy);
     else {
       gl.viewport(ox, oy, ow, oh);
       const p = this.simple;
       gl.useProgram(p.prog);
       gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, this.srcTex);
+      gl.bindTexture(gl.TEXTURE_2D, src);
       gl.uniform1i(p.u.u_src, 0);
       gl.uniform2f(p.u.u_texSize, vw, vh);
       gl.uniform2f(p.u.u_inOff, crop.x, crop.y);
@@ -342,13 +456,62 @@ export class VideoRenderer {
       status = `${this.filter === "nearest" ? "Sharp" : "Smooth"}: ${crop.w}x${crop.h} -> ${ow}x${oh}`;
     }
     if (note) status += ` (${note})`;
+    if (this.colour) {
+      status += ` · HDR10 to SDR, white ${this.colour.white} / peak ${this.colour.peak} nits` +
+        (this.halfFloat ? "" : " (8-bit upload)");
+    }
     if (status !== this.lastStatus) {
       this.lastStatus = status;
       this.onStatus(status);
     }
   }
 
-  #drawFsr(vw, vh, crop, ow, oh, ox, oy) {
+  /**
+   * Copies the video frame into srcTex. With tone mapping on, the browser is
+   * told not to colour-convert (so we get the signal's own PQ values even if it
+   * knows they're HDR), and the texture is 16-bit float so a 10-bit capture
+   * keeps its precision; if the GPU path refuses that, fall back to 8-bit.
+   */
+  #upload() {
+    const { gl, video } = this;
+    gl.bindTexture(gl.TEXTURE_2D, this.srcTex);
+    gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL,
+      this.colour ? gl.NONE : gl.BROWSER_DEFAULT_WEBGL);
+    if (this.colour && this.halfFloat) {
+      while (gl.getError() !== gl.NO_ERROR); // only report errors from this upload
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT, video);
+      if (gl.getError() === gl.NO_ERROR) return;
+      this.halfFloat = false;
+    }
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
+  }
+
+  /** Colour pass: srcTex (HDR10) -> sdrTex (SDR, sRGB), same size. */
+  #toneMap(vw, vh) {
+    const { gl } = this;
+    if (this.sdrW !== vw || this.sdrH !== vh) {
+      gl.bindTexture(gl.TEXTURE_2D, this.sdrTex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, vw, vh, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.sdrFbo);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.sdrTex, 0);
+      this.sdrW = vw;
+      this.sdrH = vh;
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.sdrFbo);
+    gl.viewport(0, 0, vw, vh);
+    const p = this.tone;
+    gl.useProgram(p.prog);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, this.srcTex);
+    gl.uniform1i(p.u.u_src, 0);
+    gl.uniformMatrix3fv(p.u.u_fix, false, this.colour.fix);
+    gl.uniform1f(p.u.u_white, this.colour.white);
+    gl.uniform1f(p.u.u_peak, this.colour.peak);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    return this.sdrTex;
+  }
+
+  #drawFsr(src, vw, vh, crop, ow, oh, ox, oy) {
     const { gl } = this;
     const upscaling = ow > crop.w || oh > crop.h;
 
@@ -365,7 +528,7 @@ export class VideoRenderer {
     gl.viewport(0, 0, ow, oh);
     gl.useProgram(this.easu.prog);
     gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, this.srcTex);
+    gl.bindTexture(gl.TEXTURE_2D, src);
     gl.uniform1i(this.easu.u.u_src, 0);
     gl.uniform2f(this.easu.u.u_texSize, vw, vh);
     gl.uniform2f(this.easu.u.u_inOff, crop.x, crop.y);

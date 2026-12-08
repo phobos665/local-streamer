@@ -37,11 +37,13 @@ const els = {
   videoDevice: $("videoDevice"), videoMode: $("videoMode"), videoStatus: $("videoStatus"),
   audioDevice: $("audioDevice"), audioOutput: $("audioOutput"), audioStatus: $("audioStatus"),
   volume: $("volume"), volumeText: $("volumeText"), mute: $("mute"),
-  delay: $("delay"), delayText: $("delayText"),
+  delay: $("delay"), delayText: $("delayText"), channels: $("channels"),
   musicDevice: $("musicDevice"), musicVolume: $("musicVolume"), musicVolumeText: $("musicVolumeText"),
   musicMute: $("musicMute"),
   canvas: $("canvas"), scaling: $("scaling"), sharpness: $("sharpness"), sharpnessText: $("sharpnessText"),
   sharpnessRow: $("sharpnessRow"), pictureStatus: $("pictureStatus"),
+  hdr: $("hdr"), hdrRow: $("hdrRow"), hdrWhite: $("hdrWhite"), hdrWhiteText: $("hdrWhiteText"),
+  hdrPeak: $("hdrPeak"), hdrPeakText: $("hdrPeakText"),
   aspect: $("aspect"), overscan: $("overscan"), overscanText: $("overscanText"),
   lineMultiplier: $("lineMultiplier"), lineMultiplierRow: $("lineMultiplierRow"),
   detect: $("detect"), resetCrop: $("resetCrop"),
@@ -63,10 +65,13 @@ const CONSOLES = [
 const settings = Object.assign(
   {
     videoLabel: "", mode: DEFAULT_MODE, audioLabel: null, outputLabel: "",
-    volume: 80, muted: false, delay: 0, onTop: false, hotkeys: { ...DEFAULT_HOTKEYS },
+    volume: 80, muted: false, delay: 0, channels: "stereo", onTop: false, hotkeys: { ...DEFAULT_HOTKEYS },
     game: "", console: "", gameHistory: [], consoleHistory: [], discordId: "", playStart: 0,
     musicLabel: "", musicVolume: 50, musicMuted: false,
     scaling: "off", sharpness: 80,
+    // Colour: "off" shows the capture as it is; "pq" tone maps an HDR10 signal to SDR.
+    // hdrWhite / hdrPeak in nits (BT.2408 reference white is 203).
+    hdr: "off", hdrWhite: 203, hdrPeak: 1000,
     // Picture. crop holds border sizes in pixels of a w x h frame (scaled if the mode changes).
     aspect: "source", overscan: 0, lineMultiplier: 1,
     crop: { top: 0, bottom: 0, left: 0, right: 0, w: 0, h: 0 },
@@ -90,6 +95,7 @@ let devices = [];
 let cameraError = null; // why camera access failed, if it did (WebKit hides devices until granted)
 let unbundledMac = false; // macOS bare binary: no Info.plist, so camera/mic access is blocked
 let audioDevices = { inputs: [], outputs: [], default_output: null };
+let videoColour = null; // { format, primaries, transfer, matrix, fullRange } as the browser reports the frames
 
 // ---------------------------------------------------------------- UI helpers
 let osdTimer;
@@ -218,7 +224,51 @@ async function startVideo(deviceId) {
   settings.videoLabel = track.label;
   save();
   updateTitle();
+  videoColour = null;
   updateModes(track);
+  probeColour(track).then((c) => {
+    if (videoStream?.getVideoTracks()[0] !== track) return; // source changed meanwhile
+    videoColour = c;
+    updateModes(track);
+    applyPicture();
+  });
+}
+
+/**
+ * Reads one frame from a clone of the track to see how the browser labels it:
+ * pixel format and colour space. Tells us which YCbCr matrix it decodes with, and
+ * whether it knows the signal is HDR. null where unsupported (WebKit).
+ */
+async function probeColour(track) {
+  if (typeof MediaStreamTrackProcessor !== "function") return null;
+  const clone = track.clone();
+  try {
+    const reader = new MediaStreamTrackProcessor({ track: clone }).readable.getReader();
+    const timeout = new Promise((r) => setTimeout(() => r({ value: null }), 3000));
+    const { value: frame } = await Promise.race([reader.read(), timeout]);
+    reader.cancel().catch(() => {});
+    if (!frame) return null;
+    const info = { format: frame.format, ...frame.colorSpace?.toJSON?.() };
+    frame.close();
+    return info;
+  } catch (e) {
+    console.warn("probeColour", e);
+    return null;
+  } finally {
+    clone.stop();
+  }
+}
+
+/** "NV12, BT.709, limited range" style summary of videoColour. */
+function colourText(c) {
+  if (!c) return "";
+  const parts = [c.format || "unknown format"];
+  if (c.transfer === "pq") parts.push("HDR10 (PQ)");
+  else if (c.transfer === "hlg") parts.push("HLG");
+  if (c.matrix) parts.push(`${c.matrix} matrix`);
+  if (c.primaries && c.primaries !== c.matrix) parts.push(`${c.primaries} primaries`);
+  if (c.fullRange != null) parts.push(c.fullRange ? "full range" : "limited range");
+  return parts.join(", ");
 }
 
 function updateModes(track) {
@@ -237,7 +287,8 @@ function updateModes(track) {
   els.videoStatus.textContent =
     `Receiving ${s.width} x ${s.height} @ ${Math.round(s.frameRate)} fps` +
     (s.width !== parseMode(settings.mode).width || Math.round(s.frameRate) !== parseMode(settings.mode).frameRate
-      ? " (device picked the closest mode)" : "");
+      ? " (device picked the closest mode)" : "") +
+    (videoColour ? `. ${colourText(videoColour)}` : "");
 }
 
 // ---------------------------------------------------------------- picture
@@ -301,7 +352,8 @@ function layout(vw, vh, cw, ch) {
 
 const cropped = () => CROP_SIDES.some((k) => settings.crop[k] > 0);
 const needsRenderer = () =>
-  settings.scaling !== "off" || settings.aspect !== "source" || settings.overscan > 0 || cropped();
+  settings.scaling !== "off" || settings.aspect !== "source" || settings.overscan > 0 || cropped() ||
+  settings.hdr !== "off";
 
 function showCrop() {
   const vw = els.video.videoWidth || settings.crop.w;
@@ -324,8 +376,17 @@ function applyPicture() {
   if (renderer) {
     renderer.configure({ filter: FILTERS[settings.scaling] ?? "linear" });
     renderer.setSharpness(settings.sharpness);
+    renderer.setColour(settings.hdr === "pq"
+      ? { white: settings.hdrWhite, peak: settings.hdrPeak, decodedWith: videoColour?.matrix }
+      : null);
     renderer.setEnabled(want);
   }
+  els.hdr.value = settings.hdr;
+  els.hdrRow.hidden = settings.hdr === "off";
+  els.hdrWhite.value = settings.hdrWhite;
+  els.hdrWhiteText.textContent = `${settings.hdrWhite} nits`;
+  els.hdrPeak.value = settings.hdrPeak;
+  els.hdrPeakText.textContent = `${settings.hdrPeak} nits`;
   els.scaling.value = settings.scaling;
   els.aspect.value = settings.aspect;
   els.sharpness.value = settings.sharpness;
@@ -427,6 +488,13 @@ function toggleMute(channel) {
   settings[LEVELS[channel].muted] = !settings[LEVELS[channel].muted];
   applyLevel(channel);
 }
+// How the game input's left / right reach both ears. "left" / "right" fix a mono
+// source that arrives in one ear only (e.g. one RCA lead into a RetroTINK).
+function applyChannels() {
+  invoke("audio_set_channels", { mode: settings.channels }).catch(() => {});
+  els.channels.value = settings.channels;
+  save();
+}
 function applyDelay() {
   invoke("audio_set_delay", { ms: settings.delay }).catch(() => {});
   els.delay.value = settings.delay;
@@ -519,6 +587,7 @@ async function renderStats() {
     const lat = median(stats.latency);
     lines.push(`Shown   ${fmt(fps, 1)} fps · dropped ${dropped}` +
       (Number.isFinite(lat) ? ` · capture to screen ${fmt(lat)} ms` : ""));
+    lines.push(`Colour  ${videoColour ? colourText(videoColour) : "not reported"}`);
   } else {
     lines.push("Video   no signal");
   }
@@ -788,6 +857,7 @@ function wire() {
   els.musicMute.addEventListener("click", () => actions.music_mute());
   els.mute.addEventListener("click", () => actions.mute());
   els.delay.addEventListener("input", () => { settings.delay = +els.delay.value; applyDelay(); });
+  els.channels.addEventListener("change", () => { settings.channels = els.channels.value; applyChannels(); });
   els.resetHotkeys.addEventListener("click", () => {
     settings.hotkeys = { ...DEFAULT_HOTKEYS };
     save();
@@ -820,6 +890,9 @@ function wire() {
   els.scaling.addEventListener("change", () => { settings.scaling = els.scaling.value; applyPicture(); });
   els.sharpness.addEventListener("input", () => { settings.sharpness = +els.sharpness.value; applyPicture(); });
   els.aspect.addEventListener("change", () => { settings.aspect = els.aspect.value; applyPicture(); });
+  els.hdr.addEventListener("change", () => { settings.hdr = els.hdr.value; applyPicture(); });
+  els.hdrWhite.addEventListener("input", () => { settings.hdrWhite = +els.hdrWhite.value; applyPicture(); });
+  els.hdrPeak.addEventListener("input", () => { settings.hdrPeak = +els.hdrPeak.value; applyPicture(); });
   els.overscan.addEventListener("input", () => { settings.overscan = +els.overscan.value; applyPicture(); });
   els.lineMultiplier.addEventListener("change", () => {
     settings.lineMultiplier = +els.lineMultiplier.value || 1;
@@ -884,6 +957,7 @@ async function main() {
   applyLevel("game", false);
   applyLevel("music", false);
   applyDelay();
+  applyChannels();
   applyPicture();
   if (settings.showStats) setStats(true);
   els.onTop.checked = settings.onTop;

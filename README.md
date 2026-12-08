@@ -66,7 +66,11 @@ In the settings panel:
 - **Now playing**: game and console. They become the window title (for example
   "Halo 3 · Xbox 360"), which is the name Discord shows in its share picker. Previous entries are
   suggested next time.
-- **Video**: capture device, resolution / frame rate, scaling, aspect ratio and crop.
+- **Video**: capture device, resolution / frame rate, colour, scaling, aspect ratio and crop.
+  - *Colour*: *HDR10 → SDR* converts an HDR console signal, which otherwise looks washed out and
+    grey, to normal colours. *SDR white level* sets how bright HDR content has to be to show as
+    white; lower it if the picture is dark. Set *Peak brightness* to the maximum from the console's
+    HDR calibration so highlights roll off instead of clipping. Or turn HDR off on the console.
   - *Scaling*: *Standard* is smooth. *Sharp pixels* uses nearest neighbour, for pixel art.
     *Integer scale* is sharp too, and gives every source line the same number of screen pixels.
     *AMD FSR 1* upscales with EASU and sharpens with RCAS using WebGL, on any GPU; when the window
@@ -76,7 +80,8 @@ In the settings panel:
     *Detect borders and line multiplier* fills in the crop from the current frame, so run it on
     a bright, detailed screen.
 - **Audio**: the capture input (for example "HDMI (Elgato 4K S)"), the output you listen on,
-  volume up to 200% for quiet sources, and an audio delay for when sound arrives before the picture.
+  volume up to 200% for quiet sources, a *Channels* choice (send the left or right side to both
+  ears, or mix to mono), and an audio delay for when sound arrives before the picture.
   *Measure A/V sync* sets the delay for you (see [Retro consoles](#retro-consoles-line-multipliers)
   for a test to play).
 - **Window**: always on top, fullscreen, and a stats overlay (frame rate, dropped frames, audio
@@ -152,7 +157,9 @@ desktop app must be running.
 | macOS: no video or audio devices, or "macOS blocks camera and microphone access…" | You're running the bare binary (`target/release/local-streamer`) instead of the app. Open `Local Streamer.app`. macOS only grants camera and microphone access to a bundled app. |
 | macOS: "Camera access is off" | System Settings → Privacy & Security → Camera → turn on Local Streamer, then reopen the app. |
 | No video devices listed | Replug the card. On macOS, check that Local Streamer has Camera access. |
+| Colours washed out, grey or dull | The console is sending HDR. Set **Video → Colour** to **HDR10 → SDR**. |
 | No sound | Pick the card's audio under **Audio → Input**. On macOS, check Microphone access. |
+| Sound in one ear only (often through a RetroTINK or other scaler) | The source is mono on one side, for example a single RCA lead. Set **Audio → Channels** to **Left to both ears** (or Right). |
 | Sound is ahead of the picture | Raise **Audio delay**, or use **Measure A/V sync**. |
 | Stuttering, crackles or gaps in the sound | Turn on the stats overlay (Ctrl+I / ⌃I). Rising *dropped* or *underruns* counts point to the cause, and *CLIPPING* means the volume is too high. |
 | Discord profile shows the application's name, not the game | That Discord version ignores the activity name. The game still shows on the line below and in the member list. Rename the application in the developer portal to something generic, like "Console". |
