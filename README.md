@@ -7,6 +7,9 @@ Plug the console into a capture card (built and tested with an Elgato 4K S), ope
 then in Discord pick **Screen Share → Applications → "Local Streamer - …"** (or the game title
 you set under *Now playing*). The game's sound plays from the app itself, so it goes with the share.
 
+It can also stream the same picture and sound straight to **Twitch**, **YouTube** or any RTMP
+server, one or several at once (see [Live streaming](#live-streaming-twitch--youtube)).
+
 ## Contents
 
 - [Install](#install)
@@ -14,6 +17,7 @@ you set under *Now playing*). The game's sound plays from the app itself, so it 
 - [Retro consoles (line multipliers)](#retro-consoles-line-multipliers)
 - [Mixing in music](#mixing-in-music)
 - [Discord status](#discord-status-rich-presence)
+- [Live streaming (Twitch / YouTube)](#live-streaming-twitch--youtube)
 - [Troubleshooting](#troubleshooting)
 - [Building from source](#building-from-source)
 - [How it works](#how-it-works)
@@ -57,6 +61,7 @@ starting Local Streamer.
 | Stats overlay | Ctrl+I | ⌃I |
 | Game volume up / down / mute (global) | Ctrl+Alt+Up / Down / M | ⌃⌥Up / Down / M |
 | Music volume up / down / mute (global) | Ctrl+Alt+Shift+Up / Down / M | ⌃⌥⇧Up / Down / M |
+| Start / end the live stream (global) | Not set. Choose one under Settings → Global hotkeys. | Same |
 
 Global hotkeys work while other windows are focused. Change them in the settings panel: click a
 hotkey, press the new combination, Esc to cancel, Backspace to clear.
@@ -149,7 +154,47 @@ click **New Application**, name it (for example "Console"), then paste its **App
 **Now playing → Discord status** in the settings panel. Leave it empty to turn it off. The Discord
 desktop app must be running.
 
-## Troubleshooting
+## Live streaming (Twitch / YouTube)
+
+The **Stream** tab in the settings panel sends what the window shows and plays to Twitch, YouTube
+or a custom RTMP(S) server (Kick, Restream, your own), one or several at once. You don't need OBS.
+
+**One-time setup:**
+
+1. Install **ffmpeg**. Local Streamer encodes the picture itself, and ffmpeg encodes the audio
+   and sends the stream.
+   - Windows: open a terminal and run `winget install Gyan.FFmpeg`, then restart Local Streamer.
+     Or put `ffmpeg.exe` next to `local-streamer.exe`.
+   - macOS: `brew install ffmpeg` ([Homebrew](https://brew.sh)).
+
+   The Stream tab says whether it found ffmpeg, and you can enter its location if it didn't.
+2. Turn on a destination and paste its stream key:
+   - **Twitch**: Creator Dashboard → Settings → Stream → *Primary Stream key*.
+   - **YouTube**: YouTube Studio → Create → Go live → Stream → *Stream key*. With *Auto-start* on,
+     the broadcast starts when the stream arrives.
+
+   Keys are saved only on this computer, in the app's settings. Anyone with your key can stream to
+   your channel, so keep the Stream tab off screen while you're live.
+3. Pick a quality. 1080p60 at 6000 kbps is a good fit for Twitch. YouTube suggests about
+   12000 kbps for 1080p60. Each destination gets the full stream, so with two destinations your
+   upload has to cover twice the bitrate.
+
+Then press **Go live**. The status line shows the time live, bitrate, frame rate and dropped frames.
+A red dot on the gear icon means you're live. To end the stream, click **End stream** twice (the
+second click confirms), or use the hotkey. If the connection drops, the app reconnects up to five
+times.
+
+What goes out:
+
+- **Picture**: what the window shows, with the same crop, HDR → SDR, aspect and scaling, at the
+  stream's resolution. It's H.264, encoded by the system (the GPU's encoder where available), with
+  a keyframe every 2 seconds and constant bitrate.
+- **Sound**: what the app plays, game audio plus music, at the volumes you set. Volume and mute
+  hotkeys change the stream too, and Audio delay keeps it in sync, as in the window.
+
+Keep the window open. It can sit behind other windows (Discord, the game), but minimising it pauses
+the picture.
+
 
 | Problem | Fix |
 | --- | --- |
@@ -167,6 +212,11 @@ desktop app must be running.
 | macOS: "Local Streamer is damaged" or "can't be opened" | It's the quarantine flag on an un-notarized app. See [Install](#macos-12-or-later-apple-silicon-and-intel). |
 | Discord share has no sound | Share the **Local Streamer window** (Applications tab), not the whole screen. On macOS, app audio in window shares depends on Discord's macOS support and your Discord / macOS version. |
 | Video freezes when the window is behind others | Shouldn't happen: background throttling is disabled. On macOS this needs macOS 14 or later; on older versions keep the window visible. |
+| Stream tab: "ffmpeg not found" | Install it (see [Live streaming](#live-streaming-twitch--youtube)) and restart the app, or enter the full path to `ffmpeg.exe` / `ffmpeg` under **ffmpeg → Location**. |
+| Stream tab: "can't do rtmps://" | Your ffmpeg was built without TLS. Use a full build (the winget and Homebrew ones are), or switch YouTube's server to `rtmp://a.rtmp.youtube.com/live2`. |
+| Stream stops with "Input/output error" or never connects | Check the stream key and server. A key that was reset on Twitch or YouTube stops working at once. |
+| Stream stutters for viewers, "falling behind" in the status, or *dropped* keeps rising | Your upload can't keep up. Lower the video bitrate, or stream to fewer destinations at once. |
+| Stream picture freezes but the sound continues | The window was minimised. Restore it. |
 
 ## Building from source
 
@@ -214,6 +264,10 @@ The app version is taken from the tag.
   Core Audio on macOS) and plays it from the app's own process. The buffer is held at 15 ms plus
   the audio delay setting. If clock drift lets it grow it skips ahead; if it runs dry it refills
   with silence.
+- Live streaming: a second WebGL renderer draws the picture at the stream's size and WebCodecs
+  encodes it as H.264. `tauri/src-tauri/src/stream.rs` takes each frame, along with the audio
+  engine's output mix, both timestamped on the audio clock, and writes them as a live Matroska
+  stream into ffmpeg. ffmpeg copies the video, encodes AAC and sends RTMP to each destination.
 - Global hotkeys come from `tauri-plugin-global-shortcut`, window position from
   `tauri-plugin-window-state`, and Rich Presence from `discord-rich-presence`.
 - Webview background throttling is off, so video keeps updating while the window is behind other
@@ -225,6 +279,7 @@ See [tauri/README.md](tauri/README.md) for more developer detail.
 
 - Windows 10/11, or macOS 12 or later
 - A UVC capture card, such as an Elgato 4K S
+- For live streaming: [ffmpeg](https://ffmpeg.org) (`winget install Gyan.FFmpeg` / `brew install ffmpeg`)
 
 ## Licence
 

@@ -82,6 +82,27 @@ bare binary gets no video and silent audio. The app detects this and says so.
 - Background throttling is turned off, so video keeps updating while the window is behind other
   windows, for example during a Discord share: `additionalBrowserArgs` for WebView2 and
   `backgroundThrottling: "disabled"` for WKWebView (macOS 14+), both in `tauri.conf.json`.
+- Live streaming (`src/stream.js` + `src-tauri/src/stream.rs`). The capture card belongs to the
+  webview, so the picture is encoded there: a second `VideoRenderer` in manual mode (an off-screen
+  canvas at the stream's size, same layout / filter / colour as the window) is drawn on each
+  `requestVideoFrameCallback`, thinned to the stream's frame rate, and fed to a WebCodecs
+  `VideoEncoder`. It's H.264 (`avc` format, so length-prefixed NALs plus an avcC), in realtime
+  latency mode, CBR where offered, with a keyframe every 2 s, falling back through High / Main /
+  Baseline and hardware / software. Frames are timestamped at `expectedDisplayTime` converted to
+  the audio engine's clock (the same round-trip offset as the A/V sync helper). Each encoded frame
+  goes to `stream_video` as a raw IPC body (layout in `VideoPacket::parse`), one call at a time so
+  frames stay in order.
+  In Rust, the audio engine's output callback hands its mix to a `Tap` while a stream is live,
+  stamped with the time it's heard. A muxer thread resamples it to 48 kHz and places it on the
+  timeline by timestamp (gaps over 40 ms become silence, and overlap is dropped). If the engine is
+  off, it writes silence. Video and audio go out as a live Matroska stream (unknown-size segment
+  and clusters, H.264 + `A_PCM/FLOAT/IEEE`) to ffmpeg's stdin:
+  `-c:v copy -c:a aac -f flv <url>`, or the `tee` muxer with `use_fifo` and `onfail=ignore` for
+  several destinations. `-progress pipe:1` drives the `stream-stats` events, and stderr lines,
+  with stream keys redacted, become `stream-log`. If the queue to ffmpeg fills (slow upload),
+  video is dropped until the next keyframe, and `stream_video` returns `true` to ask the page for
+  one. ffmpeg is found from the configured path, next to the executable, on PATH, or in the usual
+  Homebrew / winget / scoop / Chocolatey folders. On Windows it's started with `CREATE_NO_WINDOW`.
 - Platform-specific text in `index.html` uses the `os-windows` / `os-mac` classes. `main.js`
   adds `mac` to `<html>` on macOS, and also uses it for Mac key labels (⌃⌥⇧⌘) and shortcuts
   (⌃⌘F fullscreen, ⌘, settings).

@@ -3,6 +3,7 @@
 // process, which is what Discord's window share captures.
 import { VideoRenderer } from "./fsr.js";
 import { lumaOf, findPicture, flashFraction } from "./analyse.js";
+import { StreamEncoder, canEncode } from "./stream.js";
 
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
@@ -20,6 +21,17 @@ const DEFAULT_HOTKEYS = {
   music_up: "Ctrl+Alt+Shift+ArrowUp",
   music_down: "Ctrl+Alt+Shift+ArrowDown",
   music_mute: "Ctrl+Alt+Shift+KeyM",
+  stream_toggle: "", // none by default: going live by accident is worse than a missing shortcut
+};
+// Streaming destinations. The server is editable; these are the defaults.
+const DESTINATIONS = [
+  { id: "twitch", name: "Twitch", server: "rtmp://live.twitch.tv/app" },
+  { id: "youtube", name: "YouTube", server: "rtmps://a.rtmps.youtube.com/live2" },
+  { id: "custom", name: "Custom server", server: "" },
+];
+const DEFAULT_STREAM = {
+  size: "1920x1080", fps: 60, bitrate: 6000, audioBitrate: 160, ffmpeg: "",
+  dest: Object.fromEntries(DESTINATIONS.map((d) => [d.id, { on: false, key: "", server: d.server }])),
 };
 // Candidate capture modes; filtered against what the device reports.
 const MODES = [
@@ -53,6 +65,12 @@ const els = {
   resetHotkeys: $("resetHotkeys"), onTop: $("onTop"), fullscreen: $("fullscreen"),
   game: $("game"), console: $("console"), gameHistory: $("gameHistory"), consoleList: $("consoleList"),
   discordId: $("discordId"), presenceStatus: $("presenceStatus"),
+  tabButtons: [...document.querySelectorAll('.tabs [role="tab"]')], liveDot: $("liveDot"),
+  goLive: $("goLive"), streamStatus: $("streamStatus"), streamLog: $("streamLog"),
+  streamSize: $("streamSize"), streamFps: $("streamFps"), streamBitrate: $("streamBitrate"),
+  streamBitrateText: $("streamBitrateText"), streamAudioBitrate: $("streamAudioBitrate"),
+  streamEncoder: $("streamEncoder"), ffmpegStatus: $("ffmpegStatus"), ffmpegPath: $("ffmpegPath"),
+  ffmpegCheck: $("ffmpegCheck"),
 };
 const CONSOLES = [
   "PlayStation 5", "PlayStation 4", "PlayStation 3", "PlayStation 2",
@@ -76,11 +94,19 @@ const settings = Object.assign(
     aspect: "source", overscan: 0, lineMultiplier: 1,
     crop: { top: 0, bottom: 0, left: 0, right: 0, w: 0, h: 0 },
     showStats: false,
+    panelTab: "settings",
+    stream: DEFAULT_STREAM,
   },
   load(),
 );
 // Older saves don't have the newer hotkeys.
 settings.hotkeys = { ...DEFAULT_HOTKEYS, ...settings.hotkeys };
+// Nor every stream setting.
+settings.stream = {
+  ...DEFAULT_STREAM, ...settings.stream,
+  dest: Object.fromEntries(DESTINATIONS.map((d) =>
+    [d.id, { ...DEFAULT_STREAM.dest[d.id], ...settings.stream?.dest?.[d.id] }])),
+};
 function load() {
   try { return JSON.parse(localStorage.getItem("settings") || "{}"); } catch { return {}; }
 }
@@ -220,6 +246,7 @@ async function startVideo(deviceId) {
   els.video.srcObject = videoStream;
   els.video.play().catch(() => {});
   if (renderer?.enabled) renderer.setEnabled(true); // re-arm frame callbacks for the new source
+  live.encoder?.rearm();
   if (stats.on) startStats();
   settings.videoLabel = track.label;
   save();
@@ -374,13 +401,10 @@ function applyPicture() {
     }
   }
   if (renderer) {
-    renderer.configure({ filter: FILTERS[settings.scaling] ?? "linear" });
-    renderer.setSharpness(settings.sharpness);
-    renderer.setColour(settings.hdr === "pq"
-      ? { white: settings.hdrWhite, peak: settings.hdrPeak, decodedWith: videoColour?.matrix }
-      : null);
+    setUpRenderer(renderer);
     renderer.setEnabled(want);
   }
+  if (live.encoder) setUpRenderer(live.encoder.renderer);
   els.hdr.value = settings.hdr;
   els.hdrRow.hidden = settings.hdr === "off";
   els.hdrWhite.value = settings.hdrWhite;
@@ -398,6 +422,15 @@ function applyPicture() {
   els.overscanText.textContent = `${settings.overscan}%`;
   showCrop();
   save();
+}
+
+/** Filter, sharpness and colour, for the window's renderer and the stream's. */
+function setUpRenderer(r) {
+  r.configure({ layout, filter: FILTERS[settings.scaling] ?? "linear" });
+  r.setSharpness(settings.sharpness);
+  r.setColour(settings.hdr === "pq"
+    ? { white: settings.hdrWhite, peak: settings.hdrPeak, decodedWith: videoColour?.matrix }
+    : null);
 }
 
 function cropEdited() {
@@ -509,6 +542,7 @@ const actions = {
   music_up: () => stepLevel("music", VOLUME_STEP),
   music_down: () => stepLevel("music", -VOLUME_STEP),
   music_mute: () => toggleMute("music"),
+  stream_toggle: () => (live.state === "offline" ? goLive() : endStream()),
 };
 
 function stopStream(s) { s?.getTracks().forEach((t) => t.stop()); }
@@ -592,6 +626,7 @@ async function renderStats() {
     lines.push("Video   no signal");
   }
   lines.push(`Picture ${renderer?.enabled ? renderer.lastStatus || "-" : "plain video (no processing)"}`);
+  if (live.state !== "offline") lines.push(`Stream  ${streamSummary()}`);
 
   try {
     const a = await invoke("audio_stats");
@@ -818,6 +853,283 @@ function nowPlayingChanged(commit = false) {
   }
 }
 
+// ---------------------------------------------------------------- streaming
+// Rust (stream.rs) runs ffmpeg and muxes; stream.js encodes the picture. States:
+// offline -> starting (setting up) -> connecting (ffmpeg up, no output yet) -> live,
+// and stopping (waiting for ffmpeg to exit) or reconnecting (lost it, retrying).
+const RECONNECT_TRIES = 5;
+const live = {
+  state: "offline", id: 0, lostId: 0, encoder: null, since: 0, stats: null, error: "",
+  tries: 0, retryTimer: 0, tickTimer: 0, confirmTimer: 0, connectTimer: 0, everLive: false,
+};
+const CONNECT_TIMEOUT_MS = 30000;
+let ffmpegChecked = false;
+
+const destEl = (id, field) => $(`dest-${id}-${field}`);
+const activeDestinations = () => DESTINATIONS
+  .filter((d) => settings.stream.dest[d.id].on)
+  .map((d) => ({ name: d.name, ...settings.stream.dest[d.id] }));
+
+function clock(ms) {
+  const t = Math.max(0, Math.floor(ms / 1000));
+  const h = Math.floor(t / 3600), m = Math.floor(t / 60) % 60, sec = t % 60;
+  return `${h}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}`;
+}
+
+function streamSummary() {
+  const s = live.stats;
+  switch (live.state) {
+    case "starting": return "Starting...";
+    case "connecting": return `Connecting to ${activeDestinations().map((d) => d.name).join(" and ")}...`;
+    case "stopping": return "Ending the stream...";
+    case "reconnecting": return `Connection lost. Reconnecting (try ${live.tries} of ${RECONNECT_TRIES})...`;
+    case "live": {
+      const parts = [`Live ${clock(Date.now() - live.since)}`];
+      if (s?.bitrate) parts.push(`${Math.round(s.bitrate)} kbps`);
+      if (s?.fps) parts.push(`${Math.round(s.fps)} fps`);
+      const enc = live.encoder?.counts;
+      const dropped = (s?.queueDrops ?? 0) + (enc ? enc.busy + enc.ipc : 0);
+      parts.push(`dropped ${dropped}`);
+      if (s?.speed && s.speed < 0.95) parts.push(`falling behind (${s.speed}x): lower the bitrate`);
+      return parts.join(" · ");
+    }
+    default: return "Offline";
+  }
+}
+
+function renderLive() {
+  const st = live.state;
+  const on = st === "live" || st === "connecting" || st === "reconnecting";
+  els.goLive.disabled = st === "starting" || st === "stopping";
+  els.goLive.classList.toggle("live", on);
+  if (!els.goLive.classList.contains("confirm")) {
+    els.goLive.textContent = st === "offline" ? "Go live" : st === "starting" ? "Starting..."
+      : st === "stopping" ? "Ending..." : "End stream";
+  }
+  els.streamStatus.classList.toggle("error", st === "offline" && !!live.error);
+  els.streamStatus.textContent = st === "offline" && live.error ? live.error : streamSummary();
+  els.liveDot.hidden = !on;
+  els.gear.classList.toggle("live", st === "live");
+  els.streamEncoder.textContent = live.encoder?.info ? `Encoder: ${live.encoder.info}` : "";
+}
+
+function setLive(state, error = "") {
+  live.state = state;
+  if (state === "offline") live.error = error;
+  else if (state !== "reconnecting") live.error = "";
+  clearInterval(live.tickTimer);
+  if (state !== "offline") live.tickTimer = setInterval(renderLive, 1000);
+  clearTimeout(live.connectTimer);
+  if (state === "connecting") {
+    live.connectTimer = setTimeout(() => {
+      if (live.state === "connecting") streamLost("No connection after 30 seconds. Check the server and key.", false);
+    }, CONNECT_TIMEOUT_MS);
+  }
+  renderLive();
+}
+
+/** Why we can't go live, or "" if we can. */
+function streamProblem() {
+  const dests = activeDestinations();
+  if (!dests.length) return "Turn on Twitch, YouTube or a custom server below, with its stream key.";
+  for (const d of dests) {
+    if (!d.server.trim()) return `${d.name}: fill in the server.`;
+    if (d.name !== "Custom server" && !d.key.trim()) return `${d.name}: fill in the stream key.`;
+  }
+  if (!canEncode()) {
+    return IS_MAC ? "This macOS web view can't encode video. Update macOS (WebCodecs needs Safari 16.4 or later)."
+      : "The WebView2 runtime can't encode video (WebCodecs is missing). Update Microsoft Edge WebView2.";
+  }
+  if (!videoStream || !els.video.videoWidth) return "No picture to stream: the capture card isn't showing anything.";
+  return "";
+}
+
+async function goLive({ retry = false } = {}) {
+  if (!retry && live.state !== "offline") return;
+  const problem = streamProblem();
+  if (problem && retry) return streamLost(problem, true); // e.g. the signal is back in a moment
+  if (problem) {
+    setLive("offline", problem);
+    if (!retry) {
+      togglePanel(true);
+      showTab("stream");
+    }
+    return;
+  }
+  els.streamLog.hidden = true;
+  if (!retry) {
+    live.tries = 0;
+    live.everLive = false;
+  }
+  setLive(retry ? "reconnecting" : "starting");
+  const cfg = settings.stream;
+  const [width, height] = cfg.size.split("x").map(Number);
+  let encoder;
+  try {
+    const offset = await audioClockOffset();
+    live.id = await invoke("stream_start", {
+      options: { ffmpeg: cfg.ffmpeg, destinations: activeDestinations(), audioBitrate: cfg.audioBitrate },
+    });
+    if (live.state !== "starting" && live.state !== "reconnecting") {
+      invoke("stream_stop").catch(() => {}); // ended while ffmpeg was starting
+      return;
+    }
+    encoder = live.encoder = new StreamEncoder(els.video, {
+      onError: (msg) => {
+        if (live.encoder !== encoder) return;
+        streamLost(msg, false);
+      },
+    });
+    setUpRenderer(encoder.renderer);
+    await encoder.start({ width, height, fps: cfg.fps, bitrate: cfg.bitrate * 1000, offset });
+    if (live.encoder !== encoder) return encoder.stop();
+    live.stats = null;
+    setLive("connecting");
+  } catch (e) {
+    encoder?.stop();
+    if (live.encoder === encoder) live.encoder = null;
+    invoke("stream_stop").catch(() => {});
+    setLive("offline", `Couldn't go live: ${e?.message ?? e}`);
+  }
+}
+
+/** The stream stopped without being asked to: retry if it had been working, else report. */
+function streamLost(reason, fromFfmpeg) {
+  live.lostId = live.id;
+  live.encoder?.stop();
+  live.encoder = null;
+  if (!fromFfmpeg) invoke("stream_stop").catch(() => {});
+  if (live.everLive && live.tries < RECONNECT_TRIES) {
+    live.tries++;
+    live.error = reason;
+    setLive("reconnecting");
+    osd("Stream connection lost - reconnecting", 3000);
+    clearTimeout(live.retryTimer);
+    live.retryTimer = setTimeout(() => goLive({ retry: true }), 2000 * live.tries);
+    return;
+  }
+  setLive("offline", `Stream stopped: ${reason || "ffmpeg exited"}`);
+  osd("Stream stopped", 3000);
+}
+
+function endStream() {
+  clearTimeout(live.retryTimer);
+  clearTimeout(live.confirmTimer);
+  els.goLive.classList.remove("confirm");
+  live.encoder?.stop();
+  live.encoder = null;
+  if (live.state === "offline") return;
+  if (live.state === "reconnecting" || live.state === "starting") {
+    invoke("stream_stop").catch(() => {});
+    setLive("offline");
+    return;
+  }
+  setLive("stopping");
+  invoke("stream_stop").catch(() => {});
+}
+
+function goLiveClicked() {
+  if (live.state === "offline") return goLive();
+  // Ending takes a second click, so a stray click doesn't cut the stream.
+  if (!els.goLive.classList.contains("confirm")) {
+    els.goLive.classList.add("confirm");
+    els.goLive.textContent = "Click again to end the stream";
+    live.confirmTimer = setTimeout(() => { els.goLive.classList.remove("confirm"); renderLive(); }, 3000);
+    return;
+  }
+  endStream();
+  osd("Stream ended", 2000);
+}
+
+function wireStream() {
+  for (const d of DESTINATIONS) {
+    const st = settings.stream.dest[d.id];
+    const on = destEl(d.id, "on"), key = destEl(d.id, "key"), server = destEl(d.id, "server");
+    const fields = destEl(d.id, "fields");
+    on.checked = st.on;
+    key.value = st.key;
+    server.value = st.server;
+    fields.hidden = !st.on;
+    // Editing the setup clears a "can't go live" message about the old one.
+    const edited = () => { save(); if (live.state === "offline") live.error = ""; renderLive(); };
+    on.addEventListener("change", () => { st.on = on.checked; fields.hidden = !st.on; edited(); });
+    key.addEventListener("change", () => { st.key = key.value.trim(); key.value = st.key; edited(); });
+    server.addEventListener("change", () => {
+      st.server = server.value.trim() || d.server;
+      server.value = st.server;
+      edited();
+    });
+  }
+  for (const b of document.querySelectorAll("button.reveal")) {
+    b.addEventListener("click", (e) => {
+      e.preventDefault();
+      const input = $(b.dataset.for);
+      const show = input.type === "password";
+      input.type = show ? "text" : "password";
+      b.textContent = show ? "Hide" : "Show";
+    });
+  }
+  const cfg = settings.stream;
+  els.streamSize.value = cfg.size;
+  els.streamFps.value = String(cfg.fps);
+  els.streamBitrate.value = cfg.bitrate;
+  els.streamBitrateText.textContent = `${cfg.bitrate} kbps`;
+  els.streamAudioBitrate.value = String(cfg.audioBitrate);
+  els.ffmpegPath.value = cfg.ffmpeg;
+  els.streamSize.addEventListener("change", () => { cfg.size = els.streamSize.value; save(); });
+  els.streamFps.addEventListener("change", () => { cfg.fps = +els.streamFps.value; save(); });
+  els.streamBitrate.addEventListener("input", () => {
+    cfg.bitrate = +els.streamBitrate.value;
+    els.streamBitrateText.textContent = `${cfg.bitrate} kbps`;
+    save();
+  });
+  els.streamAudioBitrate.addEventListener("change", () => { cfg.audioBitrate = +els.streamAudioBitrate.value; save(); });
+  els.ffmpegPath.addEventListener("change", () => { cfg.ffmpeg = els.ffmpegPath.value.trim(); save(); checkFfmpeg(); });
+  els.ffmpegCheck.addEventListener("click", checkFfmpeg);
+  els.goLive.addEventListener("click", goLiveClicked);
+
+  listen("stream-stats", ({ payload: p }) => {
+    if (p.id !== live.id) return;
+    live.stats = p;
+    if (live.state === "connecting" && p.frame > 0) {
+      if (!live.everLive) live.since = Date.now();
+      live.everLive = true;
+      live.tries = 0;
+      setLive("live");
+      osd(`Live on ${activeDestinations().map((d) => d.name).join(" and ")}`, 3000);
+    }
+  });
+  listen("stream-log", ({ payload: p }) => {
+    if (p.id !== live.id) return;
+    els.streamLog.textContent = p.line;
+    els.streamLog.hidden = false;
+  });
+  listen("stream-ended", ({ payload: p }) => {
+    if (p.id !== live.id || p.id === live.lostId) return; // an old session winding down
+    if (p.byUser || live.state === "stopping") {
+      live.encoder?.stop();
+      live.encoder = null;
+      setLive("offline", p.byUser || !p.error ? "" : `ffmpeg: ${p.error}`);
+      return;
+    }
+    if (live.state === "offline") return;
+    streamLost(p.error || `ffmpeg exited (code ${p.code})`, true);
+  });
+  renderLive();
+}
+
+async function checkFfmpeg() {
+  ffmpegChecked = true;
+  els.ffmpegStatus.textContent = "Looking for ffmpeg...";
+  try {
+    const f = await invoke("stream_find_ffmpeg", { path: settings.stream.ffmpeg });
+    const tls = f.rtmps ? "" : ". No rtmps:// support (built without TLS): use rtmp:// servers";
+    els.ffmpegStatus.textContent = `Found ffmpeg ${f.version} at ${f.path}${f.rtmp ? tls : ". It can't stream: built without RTMP"}`;
+  } catch (e) {
+    els.ffmpegStatus.textContent = String(e);
+  }
+}
+
 // ---------------------------------------------------------------- window
 async function toggleFullscreen() {
   const fs = await appWindow.isFullscreen();
@@ -825,6 +1137,17 @@ async function toggleFullscreen() {
 }
 function togglePanel(show = els.panel.hidden) {
   els.panel.hidden = !show;
+}
+function showTab(tab) {
+  settings.panelTab = tab === "stream" ? "stream" : "settings";
+  save();
+  for (const b of els.tabButtons) {
+    const on = b.dataset.tab === settings.panelTab;
+    b.setAttribute("aria-selected", String(on));
+    b.tabIndex = on ? 0 : -1;
+    $(b.getAttribute("aria-controls")).hidden = !on;
+  }
+  if (settings.panelTab === "stream" && !ffmpegChecked) checkFfmpeg();
 }
 
 let idleTimer;
@@ -882,6 +1205,16 @@ function wire() {
   });
   listen("presence-status", (e) => (els.presenceStatus.textContent = e.payload));
   els.gear.addEventListener("click", () => togglePanel());
+  for (const b of els.tabButtons) {
+    b.addEventListener("click", () => showTab(b.dataset.tab));
+    b.addEventListener("keydown", (e) => {
+      if (e.code !== "ArrowLeft" && e.code !== "ArrowRight") return;
+      const next = els.tabButtons[(els.tabButtons.indexOf(b) + 1) % els.tabButtons.length];
+      showTab(next.dataset.tab);
+      next.focus();
+    });
+  }
+  wireStream();
   els.close.addEventListener("click", () => togglePanel(false));
   // The FSR canvas sits over the video, so listen on the page.
   document.addEventListener("dblclick", (e) => {
@@ -965,6 +1298,7 @@ async function main() {
   els.console.value = settings.console;
   els.discordId.value = settings.discordId;
   fillDatalists();
+  showTab(settings.panelTab);
   updateTitle();
   if (settings.discordId && (settings.game || settings.console)) {
     settings.playStart = Date.now();

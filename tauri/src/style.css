@@ -6,6 +6,7 @@
   --muted: #9a9aa6;
   --accent: #7b7bf0;
   --control: #2a2a31;
+  --live: #e5484d;
   color-scheme: dark;
 }
 
@@ -93,6 +94,17 @@ body.idle, body.idle * { cursor: none !important; }
   transition: opacity 0.2s;
 }
 body.idle .chrome { opacity: 0; pointer-events: none; }
+/* Red dot on the settings button while live. */
+#gear.live::after {
+  content: "";
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--live);
+}
 
 #panel {
   position: fixed;
@@ -132,7 +144,7 @@ select, button {
   padding: 6px 10px;
 }
 select { display: block; width: 100%; margin-top: 4px; }
-input[type="text"], input[type="number"] {
+input[type="text"], input[type="number"], input[type="password"] {
   display: block;
   width: 100%;
   margin-top: 4px;
@@ -173,3 +185,48 @@ html.mac .os-windows, html:not(.mac) .os-mac { display: none; }
 .crop > span { grid-column: 1 / -1; color: var(--muted); margin-bottom: 4px; }
 .crop label { margin-bottom: 8px; font-size: 12px; }
 .crop input { padding: 4px 6px; }
+
+/* Panel tabs */
+.tabs { display: flex; gap: 4px; margin-top: 12px; border-bottom: 1px solid var(--line); }
+.tabs button[role="tab"] {
+  background: none;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  padding: 8px 12px;
+  color: var(--muted);
+}
+.tabs button[role="tab"][aria-selected="true"] { color: var(--text); border-bottom-color: var(--accent); }
+.live-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-left: 6px;
+  border-radius: 50%;
+  background: var(--live);
+  vertical-align: middle;
+}
+
+/* Stream tab */
+button.golive {
+  width: 100%;
+  padding: 12px;
+  font-size: 16px;
+  font-weight: 600;
+  background: #3b3b9a;
+  border-color: var(--accent);
+}
+button.golive:hover { background: #4545b0; }
+button.golive.live { background: #8f1f1f; border-color: var(--live); }
+button.golive.live:hover { background: #a52626; }
+button.golive.confirm { background: var(--live); }
+button.golive:disabled { opacity: 0.6; cursor: default; }
+.status { margin: 10px 0 6px; font-variant-numeric: tabular-nums; }
+.status.error { color: #ff8a8a; white-space: pre-line; }
+.mono { font-family: Consolas, Menlo, monospace; overflow-wrap: anywhere; }
+.dest { margin: -4px 0 12px 24px; }
+.live-dot[hidden], .dest[hidden] { display: none; }
+.key { display: flex; gap: 6px; align-items: center; margin-top: 4px; }
+.key input { margin-top: 0 !important; flex: 1; min-width: 0; }
+.key button { flex: none; }
+code { font-family: Consolas, Menlo, monospace; font-size: 11px; color: var(--text); }

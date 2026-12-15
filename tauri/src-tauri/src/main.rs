@@ -6,6 +6,7 @@
 
 mod audio;
 mod discord;
+mod stream;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -183,15 +184,56 @@ fn presence_set(
     }
 }
 
+// ------------------------------------------------------------------ streaming
+/// Looks for ffmpeg (`path` empty: the usual places) and reports its version and
+/// whether it can send rtmp:// and rtmps://.
+#[tauri::command]
+async fn stream_find_ffmpeg(path: String) -> Result<stream::FfmpegInfo, String> {
+    tauri::async_runtime::spawn_blocking(move || stream::find_ffmpeg(&path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn stream_start(streamer: State<'_, stream::Streamer>, options: stream::StartOptions) -> Result<u64, String> {
+    let s = streamer.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || s.start(options))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn stream_stop(streamer: State<'_, stream::Streamer>) {
+    streamer.stop();
+}
+
+/// One encoded video frame, as a raw body (see `stream::VideoPacket::parse`).
+/// Returns true when the next frame should be a keyframe.
+#[tauri::command]
+fn stream_video(streamer: State<'_, stream::Streamer>, request: tauri::ipc::Request<'_>) -> Result<bool, String> {
+    let tauri::ipc::InvokeBody::Raw(body) = request.body() else {
+        return Err("expected a binary body".into());
+    };
+    streamer.video(stream::VideoPacket::parse(body)?)
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_window_state::Builder::new().build())
         .setup(|app| {
             let handle = app.handle().clone();
-            app.manage(audio::AudioEngine::new(Arc::new(move |msg: String| {
+            let engine = audio::AudioEngine::new(Arc::new(move |msg: String| {
                 let _ = handle.emit("audio-error", msg);
-            })));
+            }));
+            let handle = app.handle().clone();
+            app.manage(stream::Streamer::new(
+                engine.tap_slot(),
+                Arc::new(move |event: &'static str, payload: serde_json::Value| {
+                    let _ = handle.emit(event, payload);
+                }),
+            ));
+            app.manage(engine);
             let handle = app.handle().clone();
             app.manage(discord::Presence::new(Box::new(move |msg: String| {
                 let _ = handle.emit("presence-status", msg);
@@ -211,7 +253,11 @@ fn main() {
             audio_clock,
             audio_sync_probe,
             audio_sync_onsets,
-            presence_set
+            presence_set,
+            stream_find_ffmpeg,
+            stream_start,
+            stream_stop,
+            stream_video
         ])
         .run(tauri::generate_context!())
         .expect("error while running Local Streamer");

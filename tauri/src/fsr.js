@@ -16,6 +16,8 @@
 // filters above then read in place of the raw upload.
 // Renders once per new video frame (requestVideoFrameCallback), so it adds no
 // queueing; the GPU cost at 1440p is a fraction of a millisecond.
+// Manual mode ({ manual: true }) is for a canvas that isn't on screen, such as the
+// stream's: the caller sets its size and calls render() for each frame it wants.
 
 const VERT = `#version 300 es
 void main() {
@@ -296,7 +298,7 @@ function fitLayout(vw, vh, cw, ch) {
 }
 
 export class VideoRenderer {
-  constructor(canvas, video, onStatus = () => {}) {
+  constructor(canvas, video, onStatus = () => {}, { manual = false } = {}) {
     this.canvas = canvas;
     this.video = video;
     this.onStatus = onStatus;
@@ -308,12 +310,13 @@ export class VideoRenderer {
     this.lastStatus = "";
     this.colour = null; // { fix, white, peak } while HDR tone mapping is on
     this.halfFloat = true; // upload at 16-bit float so 10-bit sources keep their precision
+    this.manual = manual;
 
     const gl = canvas.getContext("webgl2", {
       alpha: false, antialias: false, depth: false, stencil: false,
-      desynchronized: true, // low-latency canvas path
+      desynchronized: !manual, // low-latency canvas path
       powerPreference: "high-performance",
-      preserveDrawingBuffer: false,
+      preserveDrawingBuffer: manual, // a manual canvas is read back (VideoFrame) after drawing
     });
     if (!gl) throw new Error("WebGL2 unavailable");
     this.gl = gl;
@@ -333,8 +336,14 @@ export class VideoRenderer {
     this.sdrW = 0;
     this.sdrH = 0;
 
+    if (manual) return;
     new ResizeObserver(() => this.#resize()).observe(canvas);
     this.#resize();
+  }
+
+  /** Manual mode: draws the current video frame now. */
+  render() {
+    this.#draw();
   }
 
   #makeTex(filter) {
@@ -394,6 +403,7 @@ export class VideoRenderer {
 
   /** Safe to call repeatedly, e.g. after the video source changes. */
   setEnabled(on) {
+    if (this.manual) return;
     this.enabled = on;
     this.canvas.hidden = !on;
     if (this.frameHandle) this.video.cancelVideoFrameCallback?.(this.frameHandle);
