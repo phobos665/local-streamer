@@ -301,14 +301,11 @@
     <section>
       <h2>ffmpeg</h2>
       <p id="ffmpegStatus" class="hint">Not checked yet.</p>
-      <label>Location <input id="ffmpegPath" type="text" spellcheck="false" placeholder="Found automatically"></label>
+      <label>Location <input id="ffmpegPath" type="text" spellcheck="false" placeholder="The one installed with Local Streamer"></label>
       <button id="ffmpegCheck">Check</button>
       <p class="hint">Local Streamer encodes the picture itself, then hands it to ffmpeg, which adds the
-        audio encoding and sends the stream.</p>
-      <p class="hint os-windows">To install it, open a terminal and run <code>winget install Gyan.FFmpeg</code>,
-        then restart Local Streamer. Or put ffmpeg.exe next to local-streamer.exe, or enter its location above.</p>
-      <p class="hint os-mac">To install it, run <code>brew install ffmpeg</code> (Homebrew), or enter the
-        location of an ffmpeg binary above.</p>
+        audio encoding and sends the stream. A small ffmpeg comes with the app, so leave Location empty.
+        Enter one only to use a different ffmpeg.</p>
     </section>
     </div>
   </aside>

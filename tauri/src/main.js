@@ -1124,7 +1124,8 @@ async function checkFfmpeg() {
   try {
     const f = await invoke("stream_find_ffmpeg", { path: settings.stream.ffmpeg });
     const tls = f.rtmps ? "" : ". No rtmps:// support (built without TLS): use rtmp:// servers";
-    els.ffmpegStatus.textContent = `Found ffmpeg ${f.version} at ${f.path}${f.rtmp ? tls : ". It can't stream: built without RTMP"}`;
+    const where = f.bundled ? "installed with Local Streamer" : `at ${f.path}`;
+    els.ffmpegStatus.textContent = `Using ffmpeg ${f.version}, ${where}${f.rtmp ? tls : ". It can't stream: built without RTMP"}`;
   } catch (e) {
     els.ffmpegStatus.textContent = String(e);
   }

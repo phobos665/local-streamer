@@ -159,23 +159,20 @@ desktop app must be running.
 The **Stream** tab in the settings panel sends what the window shows and plays to Twitch, YouTube
 or a custom RTMP(S) server (Kick, Restream, your own), one or several at once. You don't need OBS.
 
+Nothing extra to install: the installers include a small build of [ffmpeg](https://ffmpeg.org),
+which encodes the audio and sends the stream (Local Streamer encodes the picture itself). To use a
+different ffmpeg, enter its location under **ffmpeg** in the Stream tab.
+
 **One-time setup:**
 
-1. Install **ffmpeg**. Local Streamer encodes the picture itself, and ffmpeg encodes the audio
-   and sends the stream.
-   - Windows: open a terminal and run `winget install Gyan.FFmpeg`, then restart Local Streamer.
-     Or put `ffmpeg.exe` next to `local-streamer.exe`.
-   - macOS: `brew install ffmpeg` ([Homebrew](https://brew.sh)).
-
-   The Stream tab says whether it found ffmpeg, and you can enter its location if it didn't.
-2. Turn on a destination and paste its stream key:
+1. Turn on a destination and paste its stream key:
    - **Twitch**: Creator Dashboard → Settings → Stream → *Primary Stream key*.
    - **YouTube**: YouTube Studio → Create → Go live → Stream → *Stream key*. With *Auto-start* on,
      the broadcast starts when the stream arrives.
 
    Keys are saved only on this computer, in the app's settings. Anyone with your key can stream to
    your channel, so keep the Stream tab off screen while you're live.
-3. Pick a quality. 1080p60 at 6000 kbps is a good fit for Twitch. YouTube suggests about
+2. Pick a quality. 1080p60 at 6000 kbps is a good fit for Twitch. YouTube suggests about
    12000 kbps for 1080p60. Each destination gets the full stream, so with two destinations your
    upload has to cover twice the bitrate.
 
@@ -212,8 +209,8 @@ the picture.
 | macOS: "Local Streamer is damaged" or "can't be opened" | It's the quarantine flag on an un-notarized app. See [Install](#macos-12-or-later-apple-silicon-and-intel). |
 | Discord share has no sound | Share the **Local Streamer window** (Applications tab), not the whole screen. On macOS, app audio in window shares depends on Discord's macOS support and your Discord / macOS version. |
 | Video freezes when the window is behind others | Shouldn't happen: background throttling is disabled. On macOS this needs macOS 14 or later; on older versions keep the window visible. |
-| Stream tab: "ffmpeg not found" | Install it (see [Live streaming](#live-streaming-twitch--youtube)) and restart the app, or enter the full path to `ffmpeg.exe` / `ffmpeg` under **ffmpeg → Location**. |
-| Stream tab: "can't do rtmps://" | Your ffmpeg was built without TLS. Use a full build (the winget and Homebrew ones are), or switch YouTube's server to `rtmp://a.rtmp.youtube.com/live2`. |
+| Stream tab: "ffmpeg not found" | The installer puts `ffmpeg.exe` next to `local-streamer.exe` (macOS: inside the app). Reinstall, or enter the path to another ffmpeg under **ffmpeg → Location**. A build from source without it needs one installed (`winget install Gyan.FFmpeg` / `brew install ffmpeg`). |
+| Stream tab: "can't do rtmps://" | The ffmpeg under **Location** was built without TLS. Clear Location to use the bundled one, or switch YouTube's server to `rtmp://a.rtmp.youtube.com/live2`. |
 | Stream stops with "Input/output error" or never connects | Check the stream key and server. A key that was reset on Twitch or YouTube stops working at once. |
 | Stream stutters for viewers, "falling behind" in the status, or *dropped* keeps rising | Your upload can't keep up. Lower the video bitrate, or stream to fewer destinations at once. |
 | Stream picture freezes but the sound continues | The window was minimised. Restore it. |
@@ -245,11 +242,21 @@ rustup target add aarch64-apple-darwin x86_64-apple-darwin
 npx tauri build --target universal-apple-darwin
 ```
 
+These builds don't include ffmpeg, so streaming uses one installed on the system
+(`winget install Gyan.FFmpeg` / `brew install ffmpeg`). To bundle it as the release does, build it
+once, then build with the ffmpeg config:
+
+```sh
+npm run ffmpeg               # macOS: universal ffmpeg. Linux / WSL: `npm run ffmpeg -- windows` (needs mingw-w64)
+npm run build:installer      # = npx tauri build --config src-tauri/tauri.ffmpeg.conf.json
+```
+
 ### Releases
 
 Pushing a tag such as `v0.2.0` runs [.github/workflows/release.yml](.github/workflows/release.yml).
 It creates a draft release for the tag, builds the Windows NSIS installer and the macOS universal
-`.dmg` on GitHub Actions, and attaches both. Check the draft on GitHub, then press **Publish**.
+`.dmg` on GitHub Actions, and attaches both, each with ffmpeg built by
+`tauri/scripts/build-ffmpeg.sh` (cached until the script changes). Check the draft on GitHub, then press **Publish**.
 The app version is taken from the tag.
 
 ## How it works
@@ -279,8 +286,11 @@ See [tauri/README.md](tauri/README.md) for more developer detail.
 
 - Windows 10/11, or macOS 12 or later
 - A UVC capture card, such as an Elgato 4K S
-- For live streaming: [ffmpeg](https://ffmpeg.org) (`winget install Gyan.FFmpeg` / `brew install ffmpeg`)
 
 ## Licence
 
 GPL-3.0. See [LICENCE.md](LICENCE.md).
+
+The installers include ffmpeg, built unmodified from a pinned [FFmpeg](https://ffmpeg.org) release
+by [tauri/scripts/build-ffmpeg.sh](tauri/scripts/build-ffmpeg.sh), under the LGPL 2.1 or later
+(`ffmpeg-NOTICE.txt` next to the app).

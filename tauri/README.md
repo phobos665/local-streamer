@@ -15,7 +15,30 @@ npm run dev          # run with live reload of src/
 npm run build        # bare binary, no installer (Windows: src-tauri/target/release/local-streamer.exe)
 npm run build:mac    # macOS .app: src-tauri/target/release/bundle/macos/Local Streamer.app
 npx tauri build      # full bundles for this OS: NSIS installer, or .app + .dmg
+npm run ffmpeg       # build the bundled ffmpeg into src-tauri/binaries/ (see below)
+npm run build:installer   # full bundles with ffmpeg, as the release workflow makes them
 ```
+
+### Bundled ffmpeg
+
+Streaming needs ffmpeg. Releases ship a small one, built from a pinned FFmpeg tag (the commit is
+checked) by `scripts/build-ffmpeg.sh`. It has only what the stream path uses: Matroska in, float
+PCM decode, AAC encode, `aresample` / `aformat`, and FLV / `tee` / `fifo` out over `rtmp` / `rtmps`.
+TLS comes from the OS (SChannel on Windows, Secure Transport on macOS). The build is LGPL 2.1+,
+about 2 MB, and links nothing but system libraries.
+
+- `npm run ffmpeg -- windows` cross-compiles with mingw-w64, from Linux or WSL (or runs natively
+  in an MSYS2 MINGW64 shell). `-- macos` builds arm64 and x86_64 on a Mac and joins them with
+  `lipo`. `-- linux` builds one with OpenSSL, for testing only.
+- Output goes to `src-tauri/binaries/ffmpeg-<target triple>[.exe]`, plus `ffmpeg-NOTICE.txt`
+  (git-ignored). `src-tauri/tauri.ffmpeg.conf.json` adds them as `externalBin` and a resource, so
+  the installer puts `ffmpeg.exe` next to `local-streamer.exe`, and the app puts `ffmpeg` in
+  `Contents/MacOS/`. That's the first place `stream.rs` looks. The overlay is separate because
+  `externalBin` makes every build fail, `npm run dev` included, until the binary exists.
+- Test a build against the stream pipeline:
+  `STREAM_FFMPEG=src-tauri/binaries/ffmpeg-x86_64-unknown-linux-gnu cargo test stream -- --ignored`
+  (from `src-tauri/`, with an absolute path).
+- To update FFmpeg, change `FFMPEG_TAG` and `FFMPEG_COMMIT` (`git ls-remote https://github.com/FFmpeg/FFmpeg refs/tags/<tag>^{}`).
 
 On Windows the .exe is self-contained and uses the WebView2 runtime that ships with Windows 11.
 On macOS, run the `.app`, not the bare `target/release/local-streamer` binary or `npm run dev`:
@@ -101,8 +124,9 @@ bare binary gets no video and silent audio. The app detects this and says so.
   several destinations. `-progress pipe:1` drives the `stream-stats` events, and stderr lines,
   with stream keys redacted, become `stream-log`. If the queue to ffmpeg fills (slow upload),
   video is dropped until the next keyframe, and `stream_video` returns `true` to ask the page for
-  one. ffmpeg is found from the configured path, next to the executable, on PATH, or in the usual
-  Homebrew / winget / scoop / Chocolatey folders. On Windows it's started with `CREATE_NO_WINDOW`.
+  one. ffmpeg is found from the configured path, then next to the executable (the bundled copy),
+  then on PATH, then in the usual Homebrew / winget / scoop / Chocolatey folders. Routine startup
+  warnings, such as the guessed channel layout, are left out of `stream-log`. On Windows it's started with `CREATE_NO_WINDOW`.
 - Platform-specific text in `index.html` uses the `os-windows` / `os-mac` classes. `main.js`
   adds `mac` to `<html>` on macOS, and also uses it for Mac key labels (⌃⌥⇧⌘) and shortcuts
   (⌃⌘F fullscreen, ⌘, settings).

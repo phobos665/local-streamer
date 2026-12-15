@@ -93,6 +93,14 @@ pub struct FfmpegInfo {
     pub version: String,
     pub rtmp: bool,
     pub rtmps: bool,
+    /// The copy installed with the app (next to our executable).
+    pub bundled: bool,
+}
+
+/// Our own folder: where the installer puts the bundled ffmpeg (Tauri `externalBin`:
+/// next to the .exe on Windows, Contents/MacOS in the macOS app).
+fn exe_dir() -> Option<PathBuf> {
+    std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf))
 }
 
 const EXE: &str = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
@@ -107,7 +115,7 @@ fn candidates(configured: &str) -> Vec<PathBuf> {
         return vec![if p.is_dir() { p.join(EXE) } else { p }];
     }
     let mut out = Vec::new();
-    if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)) {
+    if let Some(dir) = exe_dir() {
         out.push(dir.join(EXE));
     }
     if let Some(path) = std::env::var_os("PATH") {
@@ -160,7 +168,9 @@ pub fn find_ffmpeg(configured: &str) -> Result<FfmpegInfo, String> {
     let list = candidates(configured);
     let exe = list.iter().find(|p| p.is_file()).ok_or_else(|| {
         if configured.trim().is_empty() {
-            "ffmpeg not found. Install it, or choose its location below.".to_string()
+            "ffmpeg not found. It comes with the installer; for a build without it, install ffmpeg \
+             or choose its location below."
+                .to_string()
         } else {
             format!("ffmpeg not found at {}", list[0].display())
         }
@@ -179,6 +189,7 @@ pub fn find_ffmpeg(configured: &str) -> Result<FfmpegInfo, String> {
         version: version.trim_start_matches("ffmpeg version ").split(' ').next().unwrap_or("").to_string(),
         rtmp: has("rtmp"),
         rtmps: has("rtmps"),
+        bundled: exe_dir().is_some_and(|d| exe.parent() == Some(d.as_path())),
     })
 }
 
@@ -803,6 +814,15 @@ fn progress_loop(id: u64, stdout: impl Read, emit: Emit, dropped: Arc<AtomicU32>
     }
 }
 
+/// Warnings ffmpeg prints at the start of every stream that mean nothing is wrong:
+/// PCM tracks carry no channel layout; the frame rate comes from timestamps; and
+/// with no reorder info in the SPS, the first frames' DTS get nudged (tee only).
+fn is_routine(line: &str) -> bool {
+    ["Guessed Channel Layout", "not enough frames to estimate rate", "Non-monotonic DTS"]
+        .iter()
+        .any(|m| line.contains(m))
+}
+
 fn log_loop(id: u64, stderr: impl Read, emit: Emit, redact: Arc<Redactor>, log: Arc<Mutex<VecDeque<String>>>) {
     let mut r = BufReader::new(stderr);
     let mut raw = Vec::new();
@@ -813,7 +833,7 @@ fn log_loop(id: u64, stderr: impl Read, emit: Emit, redact: Arc<Redactor>, log: 
             Ok(_) => {}
         }
         let line = redact.apply(String::from_utf8_lossy(&raw).trim());
-        if line.is_empty() {
+        if line.is_empty() || is_routine(&line) {
             continue;
         }
         if let Ok(mut l) = log.lock() {
@@ -948,7 +968,7 @@ mod tests {
         let flv = dir.join("out.flv");
         let mut args = ffmpeg_args(&[flv.display().to_string()], 128);
         args.insert(0, "-y".into());
-        let mut child = Command::new("ffmpeg").args(&args).stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
+        let mut child = Command::new(sender_ffmpeg()).args(&args).stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
         let mut m = Muxer::new(BufWriter::new(child.stdin.take().unwrap()));
         let t0 = 5000.0;
         let mut phase = 0f32;
@@ -1010,7 +1030,7 @@ mod tests {
             .spawn()
             .unwrap();
         std::thread::sleep(Duration::from_millis(700));
-        let mut child = Command::new("ffmpeg")
+        let mut child = Command::new(sender_ffmpeg())
             .args(ffmpeg_args(&[url.to_string()], 160))
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
@@ -1048,6 +1068,22 @@ mod tests {
         assert!(text.contains("codec_name=h264") && text.contains("codec_name=aac"), "{text}");
         assert!(text.contains(&format!("nb_read_packets={count}")), "all {count} video frames should arrive: {text}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The ffmpeg under test (the one that receives our stream): STREAM_FFMPEG, e.g.
+    /// the bundled build from scripts/build-ffmpeg.sh, or ffmpeg on PATH. Helpers
+    /// (test source, RTMP server, ffprobe) always use the full ffmpeg on PATH.
+    fn sender_ffmpeg() -> String {
+        std::env::var("STREAM_FFMPEG").unwrap_or_else(|_| "ffmpeg".into())
+    }
+
+    /// The bundled-style build must report itself as able to stream.
+    #[test]
+    #[ignore]
+    fn sender_ffmpeg_is_recognised() {
+        let info = find_ffmpeg(&std::env::var("STREAM_FFMPEG").unwrap_or_default()).unwrap();
+        println!("{info:?}");
+        assert!(info.rtmp && info.rtmps, "{info:?}");
     }
 
     /// Splits an Annex B stream into access units (one per VCL NAL here), as
