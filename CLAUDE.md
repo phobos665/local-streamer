@@ -9,15 +9,18 @@ plays its audio from its own process, so a console game can be screen-shared to 
 | Path | What |
 | --- | --- |
 | `tauri/` | **Main app.** Tauri 2 + Rust back end, plain HTML/CSS/JS front end (no bundler, no framework). |
-| `tauri/src/` | Front end. `main.js` (all UI logic and settings), `fsr.js` (WebGL renderer: HDR10 → SDR tone mapping, crop, aspect, nearest / integer scaling, AMD FSR 1), `analyse.js` (frame analysis: borders, line multiplier, flash detection; no DOM), `index.html`, `style.css`. |
+| `tauri/src/` | Front end. `main.js` (all UI logic and settings, panel tabs, go-live state machine), `fsr.js` (WebGL renderer: HDR10 → SDR tone mapping, crop, aspect, nearest / integer scaling, AMD FSR 1; manual mode for off-screen use), `stream.js` (stream encoder: off-screen renderer → WebCodecs H.264 → `stream_video`), `analyse.js` (frame analysis: borders, line multiplier, flash detection; no DOM), `index.html`, `style.css`. |
 | `tauri/src-tauri/src/main.rs` | Tauri commands, global hotkeys, Windows-only WebView2 permission handler. |
 | `tauri/src-tauri/src/audio.rs` | cpal audio engine: game input + optional music loopback, mixed and played to an output device. |
 | `tauri/src-tauri/src/discord.rs` | Optional Discord Rich Presence over local IPC. |
+| `tauri/src-tauri/src/stream.rs` | Live streaming: live Matroska muxer (H.264 from the page + the audio engine's mix) piped into ffmpeg, which sends RTMP(S) to Twitch / YouTube / custom servers. ffmpeg discovery. |
 | `tauri/src-tauri/tauri.conf.json` | Base config (Windows bundle = NSIS). |
 | `tauri/src-tauri/tauri.macos.conf.json` | macOS overrides, merged automatically on macOS: `.app` + `.dmg`, ad-hoc signing, entitlements. |
 | `tauri/src-tauri/Info.plist` | Merged into the macOS bundle. Camera / microphone / audio-capture usage strings. |
 | `tauri/src-tauri/Entitlements.plist` | Camera + audio-input entitlements for the hardened runtime. |
-| `.github/workflows/release.yml` | Tag `v*` -> draft release with the Windows NSIS installer and a macOS universal `.dmg`. |
+| `tauri/scripts/build-ffmpeg.sh` | Builds the minimal bundled ffmpeg (pinned FFmpeg tag + commit; LGPL; OS TLS) into `src-tauri/binaries/` (git-ignored). |
+| `tauri/src-tauri/tauri.ffmpeg.conf.json` | Overlay passed with `--config` to bundle that ffmpeg (`externalBin`) + its notice. Separate because `externalBin` breaks every build until the binary exists. |
+| `.github/workflows/release.yml` | Tag `v*` -> draft release with the Windows NSIS installer and a macOS universal `.dmg`, both with the bundled ffmpeg (built in an `ffmpeg` job, cached). |
 
 ## Commands
 
@@ -29,6 +32,8 @@ npm run dev          # live reload of src/ (front-end edits need no Rust rebuild
 npm run build        # bare binary, no bundle (Windows: local-streamer.exe)
 npm run build:mac    # macOS .app in src-tauri/target/release/bundle/macos/
 npx tauri build      # full bundles for the current OS (NSIS on Windows, .app + .dmg on macOS)
+npm run ffmpeg       # build the bundled ffmpeg (args: windows | macos | linux)
+npm run build:installer   # full bundles including ffmpeg (what the release does)
 ```
 
 Rust checks, from `tauri/src-tauri/`:
@@ -42,6 +47,10 @@ cargo test -- --ignored    # hardware test, Windows only (expects "Steam Streami
 
 There is no JS test suite or linter config. Keep the front end dependency-free.
 `cargo test engine_tests` covers the audio FIFO and beep detector without audio hardware.
+`cargo test stream` covers the Matroska writer, audio placement and ffmpeg arguments;
+`cargo test stream -- --ignored` runs a stream through a real `ffmpeg` (needs ffmpeg with libx264 on
+PATH; set `STREAM_PACKETS` to also replay frames recorded from the page over a local RTMP server,
+and `STREAM_FFMPEG` to test a specific ffmpeg, such as the bundled build, as the sender).
 
 ## How it fits together
 
@@ -73,6 +82,16 @@ There is no JS test suite or linter config. Keep the front end dependency-free.
 - **Output format**: Windows asks for f32 stereo at the source rate (WASAPI converts). On macOS
   the device's own default config is used, because cpal's CoreAudio host would otherwise change
   the speakers' hardware sample rate system-wide. Don't remove that `cfg!(windows)` branch.
+- **Streaming** (Stream tab): the page encodes the picture (WebCodecs H.264, from a second
+  `VideoRenderer` in manual mode, so the stream matches the window's crop / HDR / scaling) and
+  sends each frame to `stream_video` as a raw IPC body. `stream.rs` takes the audio engine's mix
+  through `AudioEngine::tap_slot()` and timestamps both on the engine clock. It writes live
+  Matroska into ffmpeg's stdin, and ffmpeg sends FLV over RTMP (`tee` for several destinations).
+  ffmpeg is bundled as a Tauri sidecar (next to the exe / in Contents/MacOS), looked up after a
+  configured path and before PATH and common install folders. If the stream path needs another
+  FFmpeg component, enable it in `scripts/build-ffmpeg.sh` (it's built with `--disable-everything`). Events:
+  `stream-state`, `stream-stats`, `stream-log` (keys redacted), `stream-ended`; each carries the
+  session id. Don't add `-fflags nobuffer` to the ffmpeg input: it drops the frames read while probing.
 - **Hotkeys**: `tauri-plugin-global-shortcut`. The front end sends `{action: accelerator}` to
   `set_hotkeys`; Rust emits `hotkey` events back. Accelerators use `KeyboardEvent.code` names
   (`Ctrl+Alt+ArrowUp`); `Super` is Cmd on macOS. macOS shows them with ⌃⌥⇧⌘ (`prettyKey`).

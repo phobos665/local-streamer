@@ -7,6 +7,9 @@ Plug the console into a capture card (built and tested with an Elgato 4K S), ope
 then in Discord pick **Screen Share → Applications → "Local Streamer - …"** (or the game title
 you set under *Now playing*). The game's sound plays from the app itself, so it goes with the share.
 
+It can also stream the same picture and sound straight to **Twitch**, **YouTube** or any RTMP
+server, one or several at once (see [Live streaming](#live-streaming-twitch--youtube)).
+
 ## Contents
 
 - [Install](#install)
@@ -14,6 +17,7 @@ you set under *Now playing*). The game's sound plays from the app itself, so it 
 - [Retro consoles (line multipliers)](#retro-consoles-line-multipliers)
 - [Mixing in music](#mixing-in-music)
 - [Discord status](#discord-status-rich-presence)
+- [Live streaming (Twitch / YouTube)](#live-streaming-twitch--youtube)
 - [Troubleshooting](#troubleshooting)
 - [Building from source](#building-from-source)
 - [How it works](#how-it-works)
@@ -57,6 +61,7 @@ starting Local Streamer.
 | Stats overlay | Ctrl+I | ⌃I |
 | Game volume up / down / mute (global) | Ctrl+Alt+Up / Down / M | ⌃⌥Up / Down / M |
 | Music volume up / down / mute (global) | Ctrl+Alt+Shift+Up / Down / M | ⌃⌥⇧Up / Down / M |
+| Start / end the live stream (global) | Not set. Choose one under Settings → Global hotkeys. | Same |
 
 Global hotkeys work while other windows are focused. Change them in the settings panel: click a
 hotkey, press the new combination, Esc to cancel, Backspace to clear.
@@ -67,6 +72,10 @@ In the settings panel:
   "Halo 3 · Xbox 360"), which is the name Discord shows in its share picker. Previous entries are
   suggested next time.
 - **Video**: capture device, resolution / frame rate, colour, scaling, aspect ratio and crop.
+  - *Mode* lists the modes the card can do, from 4K down to 720 x 576 (PAL) and 720 x 480 /
+    640 x 480 (NTSC), with 50 fps modes for PAL consoles. Many cards scale everything to 720p or
+    1080p over USB whatever the console sends, so the SD modes only show up on cards that offer
+    them.
   - *Colour*: *HDR10 → SDR* converts an HDR console signal, which otherwise looks washed out and
     grey, to normal colours. *SDR white level* sets how bright HDR content has to be to show as
     white; lower it if the picture is dark. Set *Peak brightness* to the maximum from the console's
@@ -149,7 +158,48 @@ click **New Application**, name it (for example "Console"), then paste its **App
 **Now playing → Discord status** in the settings panel. Leave it empty to turn it off. The Discord
 desktop app must be running.
 
-## Troubleshooting
+## Live streaming (Twitch / YouTube)
+
+The **Stream** tab in the settings panel sends what the window shows and plays to Twitch, YouTube
+or a custom RTMP(S) server (Kick, Restream, your own), one or several at once. You don't need OBS.
+
+Nothing extra to install: the installers include a small build of [ffmpeg](https://ffmpeg.org),
+which encodes the audio and sends the stream (Local Streamer encodes the picture itself). To use a
+different ffmpeg, enter its location under **ffmpeg** in the Stream tab.
+
+**One-time setup:**
+
+1. Turn on a destination and paste its stream key:
+   - **Twitch**: Creator Dashboard → Settings → Stream → *Primary Stream key*.
+   - **YouTube**: YouTube Studio → Create → Go live → Stream → *Stream key*. With *Auto-start* on,
+     the broadcast starts when the stream arrives.
+
+   Keys are saved only on this computer, in the app's settings. Anyone with your key can stream to
+   your channel, so keep the Stream tab off screen while you're live.
+2. Pick a quality. 1080p60 at 6000 kbps is a good fit for Twitch. YouTube suggests about
+   12000 kbps for 1080p60. Each destination gets the full stream, so with two destinations your
+   upload has to cover twice the bitrate.
+   For 4:3 retro games, the 4:3 sizes (1440 x 1080, 960 x 720, 640 x 480) send the picture without
+   black side bars, so the bitrate all goes on the game. With **Integer scale** on, a 240-line game
+   fills a 480-line stream at 2x and a 720-line one at 3x. A 1080-line stream gets 4x (960 lines)
+   with thin bars above and below. Pick 50 fps for PAL games so frames aren't repeated.
+
+Then press **Go live**. The status line shows the time live, bitrate, frame rate and dropped frames.
+A red dot on the gear icon means you're live. To end the stream, click **End stream** twice (the
+second click confirms), or use the hotkey. If the connection drops, the app reconnects up to five
+times.
+
+What goes out:
+
+- **Picture**: what the window shows, with the same crop, HDR → SDR, aspect and scaling, at the
+  stream's resolution. It's H.264, encoded by the system (the GPU's encoder where available), with
+  a keyframe every 2 seconds and constant bitrate.
+- **Sound**: what the app plays, game audio plus music, at the volumes you set. Volume and mute
+  hotkeys change the stream too, and Audio delay keeps it in sync, as in the window.
+
+Keep the window open. It can sit behind other windows (Discord, the game), but minimising it pauses
+the picture.
+
 
 | Problem | Fix |
 | --- | --- |
@@ -167,6 +217,11 @@ desktop app must be running.
 | macOS: "Local Streamer is damaged" or "can't be opened" | It's the quarantine flag on an un-notarized app. See [Install](#macos-12-or-later-apple-silicon-and-intel). |
 | Discord share has no sound | Share the **Local Streamer window** (Applications tab), not the whole screen. On macOS, app audio in window shares depends on Discord's macOS support and your Discord / macOS version. |
 | Video freezes when the window is behind others | Shouldn't happen: background throttling is disabled. On macOS this needs macOS 14 or later; on older versions keep the window visible. |
+| Stream tab: "ffmpeg not found" | The installer puts `ffmpeg.exe` next to `local-streamer.exe` (macOS: inside the app). Reinstall, or enter the path to another ffmpeg under **ffmpeg → Location**. A build from source without it needs one installed (`winget install Gyan.FFmpeg` / `brew install ffmpeg`). |
+| Stream tab: "can't do rtmps://" | The ffmpeg under **Location** was built without TLS. Clear Location to use the bundled one, or switch YouTube's server to `rtmp://a.rtmp.youtube.com/live2`. |
+| Stream stops with "Input/output error" or never connects | Check the stream key and server. A key that was reset on Twitch or YouTube stops working at once. |
+| Stream stutters for viewers, "falling behind" in the status, or *dropped* keeps rising | Your upload can't keep up. Lower the video bitrate, or stream to fewer destinations at once. |
+| Stream picture freezes but the sound continues | The window was minimised. Restore it. |
 
 ## Building from source
 
@@ -195,11 +250,21 @@ rustup target add aarch64-apple-darwin x86_64-apple-darwin
 npx tauri build --target universal-apple-darwin
 ```
 
+These builds don't include ffmpeg, so streaming uses one installed on the system
+(`winget install Gyan.FFmpeg` / `brew install ffmpeg`). To bundle it as the release does, build it
+once, then build with the ffmpeg config:
+
+```sh
+npm run ffmpeg               # macOS: universal ffmpeg. Linux / WSL: `npm run ffmpeg -- windows` (needs mingw-w64)
+npm run build:installer      # = npx tauri build --config src-tauri/tauri.ffmpeg.conf.json
+```
+
 ### Releases
 
 Pushing a tag such as `v0.2.0` runs [.github/workflows/release.yml](.github/workflows/release.yml).
 It creates a draft release for the tag, builds the Windows NSIS installer and the macOS universal
-`.dmg` on GitHub Actions, and attaches both. Check the draft on GitHub, then press **Publish**.
+`.dmg` on GitHub Actions, and attaches both, each with ffmpeg built by
+`tauri/scripts/build-ffmpeg.sh` (cached until the script changes). Check the draft on GitHub, then press **Publish**.
 The app version is taken from the tag.
 
 ## How it works
@@ -214,6 +279,10 @@ The app version is taken from the tag.
   Core Audio on macOS) and plays it from the app's own process. The buffer is held at 15 ms plus
   the audio delay setting. If clock drift lets it grow it skips ahead; if it runs dry it refills
   with silence.
+- Live streaming: a second WebGL renderer draws the picture at the stream's size and WebCodecs
+  encodes it as H.264. `tauri/src-tauri/src/stream.rs` takes each frame, along with the audio
+  engine's output mix, both timestamped on the audio clock, and writes them as a live Matroska
+  stream into ffmpeg. ffmpeg copies the video, encodes AAC and sends RTMP to each destination.
 - Global hotkeys come from `tauri-plugin-global-shortcut`, window position from
   `tauri-plugin-window-state`, and Rich Presence from `discord-rich-presence`.
 - Webview background throttling is off, so video keeps updating while the window is behind other
@@ -229,3 +298,7 @@ See [tauri/README.md](tauri/README.md) for more developer detail.
 ## Licence
 
 GPL-3.0. See [LICENCE.md](LICENCE.md).
+
+The installers include ffmpeg, built unmodified from a pinned [FFmpeg](https://ffmpeg.org) release
+by [tauri/scripts/build-ffmpeg.sh](tauri/scripts/build-ffmpeg.sh), under the LGPL 2.1 or later
+(`ffmpeg-NOTICE.txt` next to the app).

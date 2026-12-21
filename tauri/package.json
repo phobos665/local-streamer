@@ -6,7 +6,9 @@
     "tauri": "tauri",
     "dev": "tauri dev",
     "build": "tauri build --no-bundle",
-    "build:mac": "tauri build --bundles app"
+    "build:mac": "tauri build --bundles app",
+    "ffmpeg": "bash scripts/build-ffmpeg.sh",
+    "build:installer": "tauri build --config src-tauri/tauri.ffmpeg.conf.json"
   },
   "devDependencies": {
     "@tauri-apps/cli": "2.12.4"

@@ -22,6 +22,10 @@
 //! (`stats`). For the A/V sync helper, `sync_probe` turns on a beep (onset)
 //! detector on the game source; onsets are timestamped on `clock_ms`'s clock at
 //! the moment they reach the output device.
+//!
+//! Streaming: while a stream is live, `tap()` hands the output mix (what the
+//! window plays, before the output device's own channel layout) to the stream
+//! muxer, timestamped on the same clock as the moment it is heard.
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, Sample, SampleFormat, SizedSample, StreamConfig};
@@ -37,6 +41,11 @@ const SLACK_MS: u32 = 50; // allowed overshoot before we skip ahead
 const MAX_MS: u32 = 2000; // hard cap on buffered audio
 
 pub type ErrorSink = Arc<dyn Fn(String) + Send + Sync>;
+
+/// Receives the output mix from the audio callback: the `clock_ms()` time at which
+/// the first frame is heard, the sample rate, and stereo frames (not yet clamped).
+/// Runs on the audio thread, so it must not block.
+pub type Tap = Arc<dyn Fn(f64, u32, &[[f32; 2]]) + Send + Sync>;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Channel {
@@ -121,6 +130,7 @@ pub struct Shared {
     music_stats: SourceStats,
     out: OutputStats,
     probe: SyncProbe,
+    tap: Mutex<Option<Tap>>,
 }
 
 impl Shared {
@@ -135,6 +145,7 @@ impl Shared {
             music_stats: SourceStats::default(),
             out: OutputStats::default(),
             probe: SyncProbe::default(),
+            tap: Mutex::new(None),
         }
     }
     fn level(&self, c: Channel) -> &Level {
@@ -373,6 +384,18 @@ enum Cmd {
     },
 }
 
+/// Sets or clears the engine's [`Tap`]. Cheap to clone; usable from any thread.
+#[derive(Clone)]
+pub struct TapSlot(Arc<Shared>);
+
+impl TapSlot {
+    pub fn set(&self, tap: Option<Tap>) {
+        if let Ok(mut t) = self.0.tap.lock() {
+            *t = tap;
+        }
+    }
+}
+
 pub struct AudioEngine {
     tx: Sender<Cmd>,
     shared: Arc<Shared>,
@@ -485,6 +508,11 @@ impl AudioEngine {
             v.clear();
         }
         self.shared.probe.on.store(on, Ordering::Relaxed);
+    }
+
+    /// Where the stream muxer plugs in to receive the output mix. See [`Tap`].
+    pub fn tap_slot(&self) -> TapSlot {
+        TapSlot(self.shared.clone())
     }
 
     /// Beep onsets detected since the last call, in `clock_ms` time.
@@ -724,6 +752,11 @@ where
             if let Ok(mut readers) = rs.lock() {
                 for r in readers.iter_mut() {
                     r.mix_into(&mut mix, &shared, &tick);
+                }
+            }
+            if let Ok(tap) = shared.tap.try_lock() {
+                if let Some(tap) = tap.as_ref() {
+                    tap(tick.t0, out_rate, &mix);
                 }
             }
             let clipped = mix.iter().flatten().filter(|s| s.abs() > 1.0).count() as u32;

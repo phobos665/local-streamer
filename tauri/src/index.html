@@ -24,6 +24,12 @@
       <button id="close" class="icon" aria-label="Close settings">&times;</button>
     </header>
 
+    <nav class="tabs" role="tablist" aria-label="Panel">
+      <button role="tab" id="tabSettingsButton" data-tab="settings" aria-controls="tabSettings" aria-selected="true">Settings</button>
+      <button role="tab" id="tabStreamButton" data-tab="stream" aria-controls="tabStream" aria-selected="false">Stream<span id="liveDot" class="live-dot" hidden></span></button>
+    </nav>
+
+    <div id="tabSettings" role="tabpanel" aria-labelledby="tabSettingsButton">
     <section>
       <h2>Now playing</h2>
       <label>Game <input id="game" type="text" list="gameHistory" placeholder="e.g. Need for Speed: Most Wanted" autocomplete="off"></label>
@@ -195,6 +201,7 @@
         <span>Music up</span><button class="hotkey" data-action="music_up"></button>
         <span>Music down</span><button class="hotkey" data-action="music_down"></button>
         <span>Music mute</span><button class="hotkey" data-action="music_mute"></button>
+        <span>Start / end stream</span><button class="hotkey" data-action="stream_toggle"></button>
       </div>
       <button id="resetHotkeys" class="link">Restore defaults</button>
     </section>
@@ -206,6 +213,106 @@
       <p class="hint">Frame rate, dropped frames, audio buffers and clipping. Discord's share shows them too.</p>
       <button id="fullscreen"><span class="os-windows">Fullscreen (F11 / double-click)</span><span class="os-mac">Full screen (⌃⌘F / double-click)</span></button>
     </section>
+    </div>
+
+    <div id="tabStream" role="tabpanel" aria-labelledby="tabStreamButton" hidden>
+    <section>
+      <h2>Live stream</h2>
+      <button id="goLive" class="golive">Go live</button>
+      <p id="streamStatus" class="status" aria-live="polite">Offline</p>
+      <p id="streamLog" class="hint mono" hidden></p>
+      <p class="hint">Streams what this window shows, with the same crop, colour and scaling, and what it
+        plays: game audio and music, at the volumes set under Settings. Keep the window open. It can sit
+        behind other windows, but minimising it pauses the picture.</p>
+    </section>
+
+    <section>
+      <h2>Destinations</h2>
+      <p class="hint">Turn on one or more. Each one gets the full stream, so your upload speed has to
+        cover the video bitrate once for every destination.</p>
+
+      <label class="check"><input type="checkbox" id="dest-twitch-on"> Twitch</label>
+      <div id="dest-twitch-fields" class="dest">
+        <label>Stream key
+          <span class="key"><input id="dest-twitch-key" type="password" autocomplete="off" spellcheck="false" placeholder="live_..."><button class="reveal" data-for="dest-twitch-key">Show</button></span>
+        </label>
+        <p class="hint">Twitch Creator Dashboard → Settings → Stream → Primary Stream key.</p>
+        <label>Server <input id="dest-twitch-server" type="text" spellcheck="false"></label>
+        <p class="hint">rtmp://live.twitch.tv/app picks the nearest ingest server.</p>
+      </div>
+
+      <label class="check"><input type="checkbox" id="dest-youtube-on"> YouTube</label>
+      <div id="dest-youtube-fields" class="dest">
+        <label>Stream key
+          <span class="key"><input id="dest-youtube-key" type="password" autocomplete="off" spellcheck="false" placeholder="xxxx-xxxx-xxxx-xxxx-xxxx"><button class="reveal" data-for="dest-youtube-key">Show</button></span>
+        </label>
+        <p class="hint">YouTube Studio → Create → Go live → Stream → Stream key. With Auto-start on,
+          the broadcast starts when the stream arrives.</p>
+        <label>Server <input id="dest-youtube-server" type="text" spellcheck="false"></label>
+        <p class="hint">rtmps:// is encrypted. Use rtmp://a.rtmp.youtube.com/live2 if your ffmpeg can't do rtmps.</p>
+      </div>
+
+      <label class="check"><input type="checkbox" id="dest-custom-on"> Custom RTMP server</label>
+      <div id="dest-custom-fields" class="dest">
+        <label>Server <input id="dest-custom-server" type="text" spellcheck="false" placeholder="rtmp://..."></label>
+        <label>Stream key
+          <span class="key"><input id="dest-custom-key" type="password" autocomplete="off" spellcheck="false" placeholder="Optional, if it's not in the URL"><button class="reveal" data-for="dest-custom-key">Show</button></span>
+        </label>
+        <p class="hint">Kick, Restream, a local server... anything that takes RTMP(S).</p>
+      </div>
+      <p class="hint">Keys are saved on this computer only, in the app's settings. Anyone with a key can
+        stream to that channel, so don't show this tab on stream.</p>
+    </section>
+
+    <section>
+      <h2>Quality</h2>
+      <label>Resolution
+        <select id="streamSize">
+          <option value="1920x1080">1920 x 1080 (1080p)</option>
+          <option value="1600x900">1600 x 900</option>
+          <option value="1280x720">1280 x 720 (720p)</option>
+          <option value="854x480">854 x 480 (480p)</option>
+          <option value="1440x1080">1440 x 1080 (4:3, 1080p)</option>
+          <option value="960x720">960 x 720 (4:3, 720p)</option>
+          <option value="640x480">640 x 480 (4:3, 480p)</option>
+          <option value="2560x1440">2560 x 1440 (YouTube only)</option>
+        </select>
+      </label>
+      <label>Frame rate
+        <select id="streamFps">
+          <option value="60">60 fps</option>
+          <option value="50">50 fps (PAL)</option>
+          <option value="30">30 fps</option>
+        </select>
+      </label>
+      <div class="row">
+        <span>Video bitrate</span>
+        <output id="streamBitrateText">6000 kbps</output>
+      </div>
+      <input id="streamBitrate" type="range" min="1000" max="24000" step="500" value="6000" aria-label="Video bitrate">
+      <p class="hint">Twitch: 6000 kbps or less. YouTube suggests about 12000 for 1080p60 and 24000 for 1440p60.</p>
+      <label>Audio bitrate
+        <select id="streamAudioBitrate">
+          <option value="128">128 kbps</option>
+          <option value="160">160 kbps</option>
+          <option value="192">192 kbps</option>
+          <option value="320">320 kbps</option>
+        </select>
+      </label>
+      <p id="streamEncoder" class="hint"></p>
+      <p class="hint">Changes apply the next time you go live.</p>
+    </section>
+
+    <section>
+      <h2>ffmpeg</h2>
+      <p id="ffmpegStatus" class="hint">Not checked yet.</p>
+      <label>Location <input id="ffmpegPath" type="text" spellcheck="false" placeholder="The one installed with Local Streamer"></label>
+      <button id="ffmpegCheck">Check</button>
+      <p class="hint">Local Streamer encodes the picture itself, then hands it to ffmpeg, which adds the
+        audio encoding and sends the stream. A small ffmpeg comes with the app, so leave Location empty.
+        Enter one only to use a different ffmpeg.</p>
+    </section>
+    </div>
   </aside>
 
   <script type="module" src="main.js"></script>

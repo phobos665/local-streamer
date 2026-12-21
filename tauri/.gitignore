@@ -1,3 +1,6 @@
 node_modules/
 src-tauri/target/
 src-tauri/gen/
+# Bundled ffmpeg, built by scripts/build-ffmpeg.sh
+src-tauri/binaries/
+.ffmpeg-build/

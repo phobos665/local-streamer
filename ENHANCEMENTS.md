@@ -146,6 +146,10 @@ must never be *played* by the webview.
 
 Plan: ship A, grow it into B.
 
+Update: live streaming already built most of B. `stream.rs` muxes the page's WebCodecs H.264 with
+the engine's mixed audio, timestamped on the audio clock, into live Matroska. Recording could reuse
+it and point ffmpeg at a file instead of RTMP (or tee to both).
+
 - **Instant replay** ("save the last 60 s" hotkey): rotate fixed-length `MediaRecorder` segments
   and keep the last few. Mid-stream WebM chunks aren't decodable on their own. **M** after A.
 - Recording hotkey, output folder setting, and a small recording indicator outside the shared area
