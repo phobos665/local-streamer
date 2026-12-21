@@ -18,6 +18,8 @@
 #             minimal build against the stream tests on Linux.
 # Set FORCE=1 to rebuild when the output is already there.
 set -euo pipefail
+# Empty arrays are expanded as ${a[@]+"${a[@]}"}: macOS ships bash 3.2, where
+# "${a[@]}" of an empty array is an "unbound variable" under set -u.
 
 FFMPEG_TAG=n8.1.4
 FFMPEG_COMMIT=b591b1fc0f69af869a2462963b96ef8aeeb456b6 # what $FFMPEG_TAG must point at
@@ -100,7 +102,7 @@ case "$target" in
     else
       cross=(--enable-cross-compile --arch=x86_64 --target-os=mingw32 --cross-prefix=x86_64-w64-mingw32-)
     fi
-    build "$work/windows" "${cross[@]}" --enable-w32threads --enable-schannel \
+    build "$work/windows" ${cross[@]+"${cross[@]}"} --enable-w32threads --enable-schannel \
       --extra-ldflags=-static
     cp "$work/windows/ffmpeg.exe" "$out/ffmpeg-x86_64-pc-windows-msvc.exe"
     ;;
@@ -109,7 +111,7 @@ case "$target" in
       flags="-arch $arch -mmacosx-version-min=$MACOS_MIN"
       extra=()
       [ "$arch" != "$(uname -m)" ] && extra=(--enable-cross-compile --target-os=darwin)
-      build "$work/macos-$arch" "${extra[@]}" --arch="$arch" --cc=clang \
+      build "$work/macos-$arch" ${extra[@]+"${extra[@]}"} --arch="$arch" --cc=clang \
         --extra-cflags="$flags" --extra-ldflags="$flags" \
         --enable-pthreads --enable-securetransport
     done
