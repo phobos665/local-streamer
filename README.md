@@ -72,6 +72,10 @@ In the settings panel:
   "Halo 3 · Xbox 360"), which is the name Discord shows in its share picker. Previous entries are
   suggested next time.
 - **Video**: capture device, resolution / frame rate, colour, scaling, aspect ratio and crop.
+  - *Mode* lists the modes the card can do, from 4K down to 720 x 576 (PAL) and 720 x 480 /
+    640 x 480 (NTSC), with 50 fps modes for PAL consoles. Many cards scale everything to 720p or
+    1080p over USB whatever the console sends, so the SD modes only show up on cards that offer
+    them.
   - *Colour*: *HDR10 → SDR* converts an HDR console signal, which otherwise looks washed out and
     grey, to normal colours. *SDR white level* sets how bright HDR content has to be to show as
     white; lower it if the picture is dark. Set *Peak brightness* to the maximum from the console's
@@ -175,6 +179,10 @@ different ffmpeg, enter its location under **ffmpeg** in the Stream tab.
 2. Pick a quality. 1080p60 at 6000 kbps is a good fit for Twitch. YouTube suggests about
    12000 kbps for 1080p60. Each destination gets the full stream, so with two destinations your
    upload has to cover twice the bitrate.
+   For 4:3 retro games, the 4:3 sizes (1440 x 1080, 960 x 720, 640 x 480) send the picture without
+   black side bars, so the bitrate all goes on the game. With **Integer scale** on, a 240-line game
+   fills a 480-line stream at 2x and a 720-line one at 3x. A 1080-line stream gets 4x (960 lines)
+   with thin bars above and below. Pick 50 fps for PAL games so frames aren't repeated.
 
 Then press **Go live**. The status line shows the time live, bitrate, frame rate and dropped frames.
 A red dot on the gear icon means you're live. To end the stream, click **End stream** twice (the

@@ -37,9 +37,13 @@ const DEFAULT_STREAM = {
 const MODES = [
   [3840, 2160, 60], [3840, 2160, 30],
   [2560, 1440, 120], [2560, 1440, 60],
-  [1920, 1080, 240], [1920, 1080, 120], [1920, 1080, 60], [1920, 1080, 30],
-  [1280, 720, 60],
+  [1920, 1080, 240], [1920, 1080, 120], [1920, 1080, 60], [1920, 1080, 50], [1920, 1080, 30],
+  [1280, 720, 60], [1280, 720, 50], [1280, 720, 30],
+  // Standard definition, for retro consoles straight into a card that offers these USB modes.
+  [720, 576, 50], [720, 480, 60], [640, 480, 60],
 ];
+const MODE_NAMES = { 576: "576p, PAL", 480: "480p, NTSC" };
+const modeLabel = (w, h, f) => `${w} x ${h} @ ${f} fps` + (MODE_NAMES[h] ? ` (${MODE_NAMES[h]})` : "");
 const DEFAULT_MODE = "1920x1080@60";
 
 const $ = (id) => document.getElementById(id);
@@ -304,10 +308,10 @@ function updateModes(track) {
   const maxH = caps.height?.max ?? Infinity;
   const maxF = caps.frameRate?.max ?? Infinity;
   const modes = MODES.filter(([w, h, f]) => w <= maxW && h <= maxH && f <= Math.round(maxF));
-  const items = modes.map(([w, h, f]) => ({ value: `${w}x${h}@${f}`, label: `${w} x ${h} @ ${f} fps` }));
+  const items = modes.map(([w, h, f]) => ({ value: `${w}x${h}@${f}`, label: modeLabel(w, h, f) }));
   if (!items.some((i) => i.value === settings.mode)) {
     const { width, height, frameRate } = parseMode(settings.mode);
-    items.unshift({ value: settings.mode, label: `${width} x ${height} @ ${frameRate} fps` });
+    items.unshift({ value: settings.mode, label: modeLabel(width, height, frameRate) });
   }
   fillSelect(els.videoMode, items, settings.mode);
   const s = track.getSettings();
